@@ -36,15 +36,18 @@ outside it, set `CLASSPATH` to the jars and class folders the project builds aga
   digits (`4.9E-324`, where Rust's shortest form is `5e-324`), switches to exponent form from 1e7
   and below 1e-3 (`1.0E7`, `1.0E-4`), and keeps `.0` (`100.0`).
 - **Digits and letters**: `Integer.parseInt`, `Long.parseLong`, `Character.digit` and
-  `new BigDecimal(String)` accept any Unicode decimal digit (`١٢` is 12, `１２` too).
+  `new BigDecimal(String)` accept any Unicode decimal digit up to U+FFFF (`١٢` is 12, `１２`
+  too); the parsers read UTF-16 units, so they refuse a digit beyond it such as `𝟙`, which
+  `Character.digit(int, int)` on the code point takes.
   `Character.isLetterOrDigit` takes letters and decimal digits per UTF-16 unit, so nothing beyond
   U+FFFF; Rust's `char::is_alphanumeric` also takes `²`, `Ⅰ`, `½` and vowel signs. Match the
   original's rule by general category.
 - **Whitespace and regex**: `\s` is ASCII-only, where Rust's `split_whitespace` also splits at
   U+00A0; `\w` is ASCII-only too, so write `[A-Za-z0-9_]` or `unicode(false)`. `String.trim()`
   drops chars up to U+0020 only, and `Character.isWhitespace` leaves out U+00A0.
-- **Splitting**: `split` drops trailing empty strings, so `"12.".split("\\.")` is `["12"]` and
-  `".".split("\\.")` is empty.
+- **Splitting**: `split(regex)` drops trailing empty strings, so `"12.".split("\\.")` is `["12"]`
+  and `".".split("\\.")` is empty, but `"".split("\\.")` is `[""]`; with a negative limit they
+  stay (`"12.".split("\\.", -1)` is `["12", ""]`).
 - **Absolute values**: `Math.abs(Integer.MIN_VALUE)` stays negative, so `Math.abs(s.hashCode()) % n`
   can be negative: `wrapping_abs`, and `wrapping_rem` for `MIN_VALUE % -1`.
 - **Locale**: `toLowerCase()` and `toUpperCase()` without a `Locale` follow the default locale

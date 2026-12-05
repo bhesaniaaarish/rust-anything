@@ -28,6 +28,11 @@
   file), so an app importing an exported constant, type or interface through it keeps working. A
   default export is re-exported too when one file of the unit has it; with several, none is, since
   two would not load (#1629, #1697 by @cosmic399).
+- Skill: the Java notes (`languages/java.md`) add traps a port met: `Long.parseLong`,
+  `Character.digit` and `new BigDecimal(String)` take Unicode digits up to U+FFFF, `String.trim()`
+  and `Character.isWhitespace` leave out U+00A0, `split` drops trailing empty strings,
+  `Math.abs(Integer.MIN_VALUE)` stays negative, and `gate` has no held-out step for Java (#1678 by
+  @bhesaniaaarish).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
