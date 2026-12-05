@@ -7,7 +7,7 @@ state: a singleton (`LocaleManager.instance()`, `getInstance()`), a static field
 `final`, the clock or the default locale, directly or through the unit's other methods. Port its
 pure part with that state as parameters. `BigDecimal` and `BigInteger` stay in Java but hold no
 state: a `public static` seam with its own name that takes and returns their `toString()` text is
-bridged, and so are its callers. When the unit imports classes from
+bridged, and so are its callers ([payment-switch.md](../payment-switch.md)). When the unit imports classes from
 outside it, set `CLASSPATH` to the jars and class folders the project builds against before
 `record`, `diff` and `bench`.
 

@@ -1,6 +1,6 @@
 ---
 name: rust-anything
-description: Port or migrate TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell and Swift to Rust with the rust-anything CLI or MCP tools, from one hot function up to a whole app rewritten as a pure Rust app - profile, plan, bridge one unit at a time, record the original's behavior, port, diff, bench, shadow and gate; batch hot loops so they run in Rust on all cores. Also writes a new CLI app in Rust spec first, checked against cases the user approved. Use when asked to rewrite, port or migrate code or an app to Rust, to plan such a migration, to make slow code faster with Rust, or to build a new command-line tool in Rust.
+description: Port or migrate TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell and Swift to Rust with the rust-anything CLI or MCP tools, from one hot function up to a whole app rewritten as a pure Rust app - profile, plan, bridge one unit at a time, record the original's behavior, port, diff, bench, shadow and gate; batch hot loops so they run in Rust on all cores. Also writes a new CLI app in Rust spec first, checked against cases the user approved. Use when asked to rewrite, port or migrate code or an app to Rust (a legacy Java payment switch or payments app included, keeping its exact behavior), to plan such a migration, to make slow code faster with Rust, or to build a new command-line tool in Rust.
 ---
 
 # Migration to Rust with rust-anything
@@ -19,6 +19,11 @@ binary (or, for a library, one pure Rust crate). CLIs, HTTP servers and librarie
 [new-app.md](new-app.md) and follow it. The user's approved cases stand in for the original:
 `rust-anything new` starts the app with a spec, the user approves its cases, and `spec check`
 decides when it is done.
+
+**Money and payment messages** (a payment switch, gateway or payments app, usually Java, that
+must keep its exact behavior): read [payment-switch.md](payment-switch.md) as well. It adds the
+seams that bring `BigDecimal`, singletons and the clock across, the inputs that prove money code
+(message shapes, amounts, rounding ties, thresholds), and the Java traps that broke ports.
 
 The language is detected; `--lang` overrides it. The steps are the same for every language; the
 bridge and the traps differ, and the original's callers keep their API. **Before writing a port,

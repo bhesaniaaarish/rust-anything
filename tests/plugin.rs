@@ -10,6 +10,7 @@ fn the_plugin_ships_the_same_skill_and_mcp_server() {
         "SKILL.md".to_string(),
         "whole-app.md".to_string(),
         "new-app.md".to_string(),
+        "payment-switch.md".to_string(),
     ];
     for entry in std::fs::read_dir(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/rust-anything/languages"),
@@ -122,7 +123,7 @@ fn cited_commands(text: &str) -> Vec<Vec<String>> {
 fn every_command_and_option_the_skill_cites_exists_as_a_whole_word_in_the_binarys_help() {
     let mut checked = 0;
     let name = regex::Regex::new(r"^[a-z][a-z-]*$").unwrap();
-    for file in ["SKILL.md", "whole-app.md"] {
+    for file in ["SKILL.md", "whole-app.md", "payment-switch.md"] {
         for words in cited_commands(&read(&format!("skills/rust-anything/{file}"))) {
             let shown = words.join(" ");
             // The subcommand, and the sub-subcommand when there is one (`app lift`).

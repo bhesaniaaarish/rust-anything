@@ -27,6 +27,10 @@ pub(crate) const SKILL_FILES: &[(&str, &str)] = &[
         include_str!("../skills/rust-anything/new-app.md"),
     ),
     (
+        "payment-switch.md",
+        include_str!("../skills/rust-anything/payment-switch.md"),
+    ),
+    (
         "languages/typescript.md",
         include_str!("../skills/rust-anything/languages/typescript.md"),
     ),

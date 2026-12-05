@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Skill: `payment-switch.md` for porting a legacy Java payment switch or payments app with its exact
+  behavior: seams for `BigDecimal`, singletons and the clock, the inputs that prove money code
+  (message shapes, amounts, rounding ties, thresholds, dates), the Java traps that differ in Rust,
+  and planting tempting fixes to check the recording. `rust-anything setup` installs it.
+- `scripts/scan-pii.py`: finds card numbers (Luhn), 12-digit identity numbers (Verhoeff), Indian
+  mobile numbers, payment addresses and emails in recordings and inputs before they are committed,
+  and writes masked copies that keep length, format and check digits.
 - Java: a method that takes or returns `java.math.BigDecimal` or `BigInteger` still stays in Java,
   but its reason now calls it an immutable JDK value, suggests a `public static` seam that takes and
   returns its `toString()` text, and is no longer passed to its callers, so such a seam over money

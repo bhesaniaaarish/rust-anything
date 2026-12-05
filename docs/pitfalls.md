@@ -105,6 +105,12 @@ also reads a singleton, a static field, the clock or the default locale keeps th
 which callers do inherit. A project class named `BigDecimal` is still a class. A seam also needs a
 name of its own in the package: `bridge` names exports by bare method name.
 
+**A wrong rounding mode passed every recorded case.** A fee rounded `HALF_UP` with a 1.00 minimum
+and a tax rounded `HALF_EVEN`: swapping either mode matched 4,088 of 4,088 cases, because no input
+landed on a half above the minimum, and `gate` skips held-out inputs for Java. Money code needs
+recorded inputs on each rounding tie, with an even and an odd digit before it, above any clamp;
+plant the other mode once and see `diff` fail.
+
 **A bridge found no functions in a module that exports a list.** `export { a, b as c }` was not
 read. `ts/exports.rs` reads export lists; check `bridge` on a unit written that way.
 
