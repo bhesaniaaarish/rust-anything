@@ -500,6 +500,28 @@ fn jdk_math(qualified: &str) -> bool {
     }
 }
 
+/// Records `reason` as the method's blocker. The first reason wins, except that one callers
+/// inherit (a project class, state) replaces a JDK value reason, which they do not.
+fn keep_reason(blocker: &mut Option<String>, reason: String) {
+    match blocker {
+        None => *blocker = Some(reason),
+        Some(b) if b.starts_with(JDK_VALUE_PREFIX) && super::holds_state(&reason) => *b = reason,
+        Some(_) => {}
+    }
+}
+
+/// Whether `source` imports a class named `name` from a package other than `java.math`
+/// (`import com.acme.BigDecimal;`), so the bare name is the project's class.
+fn imports_own_class(source: &str, name: &str) -> bool {
+    source.lines().any(|line| {
+        line.trim()
+            .strip_prefix("import ")
+            .and_then(|rest| rest.trim().strip_suffix(';'))
+            .and_then(|path| path.trim().rsplit_once('.'))
+            .is_some_and(|(package, class)| class == name && package != "java.math")
+    })
+}
+
 /// Whether a set type is the JDK's: unqualified, or under `java.util`. `com.acme.Set` is the
 /// project's own class.
 fn jdk_set(qualified: &str) -> bool {
@@ -643,7 +665,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                         _ => continue,
                     };
                     let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
-                        blocker.get_or_insert(reason);
+                        keep_reason(&mut blocker, reason);
                         "unknown".into()
                     });
                     signature.push(format!("{ty} {pname}"));
@@ -660,9 +682,17 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 .map_or("void", |t| text(t, source))
                 .to_string();
             let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
-                blocker.get_or_insert(reason);
+                keep_reason(&mut blocker, reason);
                 "unknown".into()
             });
+            if let Some(b) = &blocker
+                && let Some(name) = b
+                    .strip_prefix(JDK_VALUE_PREFIX)
+                    .and_then(|r| r.split('`').next())
+                && imports_own_class(source, name)
+            {
+                blocker = Some(super::uses_class(name));
+            }
             if out.iter().any(|f: &ExportedFn| f.name == name) {
                 blocker = Some(super::OVERLOADED.into());
             }
@@ -1196,6 +1226,43 @@ public class Totals {
                 .is_some_and(|r| r.contains("reads app state")),
             "{chained:?}"
         );
+    }
+
+    #[test]
+    fn a_bigdecimal_does_not_hide_a_project_class_from_callers() {
+        let source = "package a;\n\
+             import java.math.BigDecimal;\n\
+             public class Accounts {\n\
+             public static Account open(BigDecimal amount) { return Account.current(); }\n\
+             public static String openText(String amount) { return open(new BigDecimal(amount)).name(); }\n\
+             }\n";
+        let fns = exports("src/a/Accounts.java", source);
+        let open = fns.iter().find(|f| f.name == "open").unwrap();
+        assert_eq!(
+            open.blocker.as_deref(),
+            Some("uses the class `Account`"),
+            "{fns:?}"
+        );
+        let chained = crate::bridge::state_through_calls(&fns);
+        let at = |name: &str| fns.iter().position(|f| f.name == name).unwrap();
+        assert!(chained[at("openText")].is_some(), "{chained:?}");
+
+        let own = "package a;\n\
+             import com.acme.BigDecimal;\n\
+             public class Fees {\n\
+             public static BigDecimal fee(int cents) { return BigDecimal.current(); }\n\
+             public static String feeText(int cents) { return fee(cents).toString(); }\n\
+             }\n";
+        let fns = exports("src/a/Fees.java", own);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "an imported project BigDecimal is a class: {fns:?}"
+        );
+        let chained = crate::bridge::state_through_calls(&fns);
+        let at = |name: &str| fns.iter().position(|f| f.name == name).unwrap();
+        assert!(chained[at("feeText")].is_some(), "{chained:?}");
     }
 
     #[test]

@@ -37,6 +37,8 @@
   `Character.digit` and `new BigDecimal(String)` take Unicode digits up to U+FFFF, `String.trim()`
   and `Character.isWhitespace` leave out U+00A0, `split` drops trailing empty strings,
   `Math.abs(Integer.MIN_VALUE)` stays negative, and `gate` has no held-out step for Java (#1678 by
+  default locale, or also takes or returns a project class, keeps that reason, and callers inherit
+  it as before; so does a `BigDecimal` imported from the project's own package (#1674, #1677 by
   @bhesaniaaarish).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
