@@ -174,6 +174,12 @@ pub fn map(root: &Path, extra: &[PathBuf]) -> Result<PortMap> {
             root.display()
         );
     }
+    // A crate folder made by `bridge` stands for its original's repository, as it does for
+    // `log` and `rules`: mapping the crate itself would analyze its generated code and list
+    // its wrapper as a unit not ported yet. Any other folder stands for itself.
+    let root = crate::rules::repo_of(&root);
+    let root =
+        std::fs::canonicalize(&root).with_context(|| format!("mapping {}", root.display()))?;
     let mut crate_dirs = manifests(&root);
     for dir in extra {
         let dir =

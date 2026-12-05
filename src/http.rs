@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
 
+#[path = "http_flow.rs"]
+mod flow;
+use flow::{Bindings, Flow};
+
 use crate::app::{
     self, Config, Failure, Fallback, Normalizers, Problem, RecordOptions, RecordOutcome,
     ReplayOutcome,
@@ -265,6 +269,8 @@ struct HttpInput {
     name: Option<String>,
     #[serde(flatten)]
     req: Req,
+    #[serde(default)]
+    flow: Option<Flow>,
 }
 
 #[derive(Debug, Clone)]
@@ -1161,6 +1167,7 @@ type Answer = (
     std::result::Result<Resp, String>,
     Option<bool>,
     Option<Vec<u8>>,
+    String,
 );
 
 /// What every start gets besides its command: the server's arguments and its fresh files.
@@ -1202,23 +1209,49 @@ fn run_all(
     launch: &Launch,
     repo: &Path,
     fixed_port: Option<u16>,
-    reqs: &[&Req],
+    reqs: &[(&str, &Req, Option<&Flow>)],
     timeout: Duration,
 ) -> Result<Vec<Answer>> {
+    let mut names = BTreeSet::new();
+    for (name, req, flow) in reqs {
+        if let Some(flow) = flow {
+            flow.validate(req, &mut names)
+                .with_context(|| format!("flow case {name}"))?;
+        }
+    }
+    let mut bindings = Bindings::default();
     let mut server = match fixed_port {
         Some(port) => Server::start(command, launch, repo, port)?,
         None => start_ephemeral(command, launch, repo, free_port)?,
     };
     let mut out = Vec::new();
-    for req in reqs {
+    for (name, req, flow) in reqs {
+        let resolved;
+        let req = if flow.is_some() {
+            resolved = bindings
+                .request(req)
+                .with_context(|| format!("flow case {name}"))?;
+            &resolved
+        } else {
+            *req
+        };
         let before = server.fallbacks().unwrap_or(0);
-        let resp = send_within(server.addr, req, timeout).map_err(|e| format!("{e:#}"));
+        let mut resp = send_within(server.addr, req, timeout);
+        if let Some(flow) = flow {
+            let answer = resp
+                .as_mut()
+                .map_err(|e| anyhow::anyhow!("flow case {name}: {e:#}"))?;
+            bindings
+                .response(flow, answer)
+                .with_context(|| format!("flow case {name}"))?;
+        }
+        let resp = resp.map_err(|e| format!("{e:#}"));
         if let Some(pace) = launch.pace {
             std::thread::sleep(pace);
         }
         let fell_back = server.fallbacks().map(|after| after > before);
         let effects = server.sinks.as_ref().map(|s| s.take(&server.cwd, repo));
-        out.push((resp, fell_back, effects));
+        out.push((resp, fell_back, effects, req.path.clone()));
     }
     server.stop();
     Ok(out)
@@ -1691,7 +1724,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     })
 }
 
-fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<(Option<String>, Req)>> {
+type InputRequest = (Option<String>, Req, Option<Flow>);
+
+fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<InputRequest>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let inputs_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -1747,7 +1782,7 @@ fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<(Option<String>, Req)>> {
             input.req.body = body;
             input.req.body_base64 = body_base64;
         }
-        out.push((input.name, input.req));
+        out.push((input.name, input.req, input.flow));
     }
     Ok(out)
 }
@@ -1983,12 +2018,13 @@ pub(crate) fn record(
         Some(path) => read_inputs(path, repo)?,
         None => Vec::new(),
     };
-    let mut planned: Vec<(String, Req)> = Vec::new();
+    let mut planned: Vec<(String, Req, Option<Flow>)> = Vec::new();
+    let has_requests = !examples.is_empty() || !inputs.is_empty();
     let mut seen = BTreeSet::new();
     let mut taken = BTreeSet::new();
     let mut counts = [0usize; 3];
     let mut bases = Vec::new();
-    let mut push = |kind: usize, given: Option<String>, req: Req| -> bool {
+    let mut push = |kind: usize, given: Option<String>, req: Req, flow: Option<Flow>| -> bool {
         // Requests run in name order against one server, so state carries from case to case:
         // an input repeating an earlier request (a read after a write) is a case of its own.
         // Examples and traps are still deduplicated, and traps skip what inputs already send.
@@ -2002,20 +2038,21 @@ pub(crate) fn record(
             None => format!("{prefix}-{:03}-{}", counts[kind], case_slug(&req)),
         };
         let name = app::reserve_case_name(&mut taken, name, counts[kind]);
-        planned.push((name, req));
+        planned.push((name, req, flow));
         true
     };
     for req in examples {
-        if push(0, None, req.clone()) {
+        if push(0, None, req.clone(), None) {
             bases.push(req);
         }
     }
-    for (given, req) in inputs {
-        if push(1, given, req.clone()) {
+    for (given, req, flow) in inputs {
+        let static_case = flow.is_none();
+        if push(1, given, req.clone(), flow) && static_case {
             bases.push(req);
         }
     }
-    if bases.is_empty() {
+    if !has_requests {
         let root = Req {
             method: "GET".to_string(),
             path: "/".to_string(),
@@ -2024,7 +2061,7 @@ pub(crate) fn record(
             body_base64: None,
             body_file: None,
         };
-        push(0, None, root.clone());
+        push(0, None, root.clone(), None);
         bases.push(root);
     }
     let mut traps_dropped = 0usize;
@@ -2032,14 +2069,17 @@ pub(crate) fn record(
         let (generated, dropped) = traps(&bases);
         traps_dropped = dropped;
         for req in generated {
-            push(2, None, req);
+            push(2, None, req, None);
         }
     }
     planned.sort_by(|a, b| a.0.cmp(&b.0));
 
     let timeout = Duration::from_secs(config.timeout_secs);
     let fixed = config.http.as_ref().and_then(|h| h.port);
-    let reqs: Vec<&Req> = planned.iter().map(|(_, r)| r).collect();
+    let reqs: Vec<_> = planned
+        .iter()
+        .map(|(name, req, flow)| (name.as_str(), req, flow.as_ref()))
+        .collect();
     let http = config.http.clone().unwrap_or_default();
     let launch = Launch {
         args: &http.args,
@@ -2078,6 +2118,8 @@ pub(crate) fn record(
     struct Settled<'a> {
         name: &'a String,
         req: &'a Req,
+        flow: Option<&'a Flow>,
+        recorded_path: String,
         status: u16,
         unstable: bool,
         body: Vec<u8>,
@@ -2093,7 +2135,9 @@ pub(crate) fn record(
     let mut literal = Vec::new();
     let mut unrelated = Vec::new();
     let mut leaked = Vec::new();
-    for (((name, req), (a, _, fx_a)), (b, _, fx_b)) in planned.iter().zip(one).zip(two) {
+    for (((name, req, flow), (a, _, fx_a, recorded_path)), (b, _, fx_b, _)) in
+        planned.iter().zip(one).zip(two)
+    {
         let (Ok(a), Ok(b)) = (a, b) else {
             outcome.timed_out.push(name.clone());
             continue;
@@ -2149,6 +2193,10 @@ pub(crate) fn record(
             req.path.clone().into_bytes(),
             req.body_bytes().ok().flatten().unwrap_or_default(),
         ];
+        if flow.is_some() {
+            texts.push(recorded_path.as_bytes().to_vec());
+            texts.push(percent_decode(&recorded_path).into_bytes());
+        }
         texts.extend(headers.values().map(|v| v.clone().into_bytes()));
         texts.extend(req.headers.values().map(|v| v.clone().into_bytes()));
         texts.extend(fx.clone());
@@ -2160,6 +2208,8 @@ pub(crate) fn record(
         settled.push(Settled {
             name,
             req,
+            flow: flow.as_ref(),
+            recorded_path,
             status: a.status,
             unstable: a.status != b.status || (binary && body_noise.is_some()),
             body,
@@ -2191,6 +2241,8 @@ pub(crate) fn record(
     for Settled {
         name,
         req,
+        flow,
+        recorded_path,
         status,
         unstable,
         body,
@@ -2204,6 +2256,13 @@ pub(crate) fn record(
     } in settled
     {
         write_case(&dir, name, req, status, &headers, &optional, &body, binary)?;
+        if let Some(flow) = flow {
+            let path = dir.join(format!("{name}.toml"));
+            let mut doc: DocumentMut = std::fs::read_to_string(&path)?.parse()?;
+            doc["recorded_path"] = value(recorded_path);
+            flow.write(&mut doc);
+            std::fs::write(path, doc.to_string())?;
+        }
         let effects_file = dir.join(format!("{name}.{}", crate::effects::EXT));
         let _ = std::fs::remove_file(&effects_file);
         if let Some(fx) = &fx {
@@ -2242,6 +2301,8 @@ fn only_wildcards(body: &[u8]) -> bool {
 }
 
 struct Spec {
+    flow: Option<Flow>,
+    recorded_path: String,
     name: String,
     req: Req,
     status: u16,
@@ -2423,6 +2484,8 @@ fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
         })
     };
     Ok(Spec {
+        flow: Flow::read(&doc).with_context(|| format!("{}: invalid flow", path.display()))?,
+        recorded_path: recorded_path(&doc, &head.path)?.to_string(),
         effects: read_expected(crate::effects::EXT)?,
         req: Req {
             method: head.method,
@@ -2479,7 +2542,12 @@ pub(crate) fn recorded_routes(repo: &Path) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for spec in load_specs(&app::cases_dir(repo).join(HTTP_DIR))? {
-        let path = spec.req.path.split('?').next().unwrap_or("/").to_string();
+        let path = spec
+            .recorded_path
+            .split('?')
+            .next()
+            .unwrap_or("/")
+            .to_string();
         let route = format!("{} {path}", spec.req.method);
         if seen.insert(route.clone()) {
             out.push(route);
@@ -2533,6 +2601,17 @@ pub(crate) struct RecordedRequest {
     pub status: u16,
 }
 
+// Route evidence needs the concrete request sent during recording, not its template.
+fn recorded_path<'a>(doc: &'a DocumentMut, path: &'a str) -> Result<&'a str> {
+    if Flow::read(doc)?.is_some() {
+        doc.get("recorded_path")
+            .and_then(Item::as_str)
+            .context("a flow case must include its recorded_path")
+    } else {
+        Ok(path)
+    }
+}
+
 /// The request of an HTTP case, from the text of its `.toml`: the top of the case and nothing
 /// else (no `.body`, no `.effects`). An error when the text is not a case.
 pub(crate) fn recorded_request(name: &str, text: &str) -> Result<RecordedRequest> {
@@ -2541,16 +2620,12 @@ pub(crate) fn recorded_request(name: &str, text: &str) -> Result<RecordedRequest
         .parse()
         .with_context(|| format!("parsing {}", label.display()))?;
     let head = request_header(&doc, label)?;
+    let path = recorded_path(&doc, &head.path)?.to_string();
     Ok(RecordedRequest {
         name: name.to_string(),
         method: head.method,
-        path: head
-            .path
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("/")
-            .to_string(),
-        full_path: head.path,
+        path: path.split(['?', '#']).next().unwrap_or("/").to_string(),
+        full_path: path,
         body: head.body,
         status: head.status,
     })
@@ -2560,7 +2635,12 @@ pub(crate) fn recorded_request(name: &str, text: &str) -> Result<RecordedRequest
 /// `app record --inputs` reads.
 #[cfg(test)]
 pub(crate) fn read_inputs_for_test(path: &Path) -> Result<Vec<(Option<String>, Req)>> {
-    read_inputs(path, path.parent().unwrap_or_else(|| Path::new(".")))
+    Ok(
+        read_inputs(path, path.parent().unwrap_or_else(|| Path::new(".")))?
+            .into_iter()
+            .map(|(name, req, _)| (name, req))
+            .collect(),
+    )
 }
 
 fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
@@ -2596,9 +2676,22 @@ pub(crate) fn replay(
     timeout: Duration,
 ) -> Result<ReplayOutcome> {
     let dir = app::cases_dir(repo);
-    let specs = app::only_case(load_specs(&dir.join(HTTP_DIR))?, case, |s| &s.name)?;
+    let mut specs = load_specs(&dir.join(HTTP_DIR))?;
+    if let Some(name) = case
+        && let Some(index) = specs
+            .iter()
+            .position(|s| s.name == name && s.flow.is_some())
+    {
+        // Earlier requests can mutate the resource even without capturing another binding.
+        specs.truncate(index + 1);
+    } else {
+        specs = app::only_case(specs, case, |s| &s.name)?;
+    }
     let fixed_port = port.or(config.http.as_ref().and_then(|h| h.port));
-    let reqs: Vec<&Req> = specs.iter().map(|s| &s.req).collect();
+    let reqs: Vec<_> = specs
+        .iter()
+        .map(|s| (s.name.as_str(), &s.req, s.flow.as_ref()))
+        .collect();
     let files = saved_snapshot(repo, config)?;
     let http = config.http.clone().unwrap_or_default();
     let launch = Launch {
@@ -2622,7 +2715,7 @@ pub(crate) fn replay(
         groups: Vec::new(),
     };
     let (mut reported, mut fell_back) = (false, Vec::new());
-    for (spec, (answer, fallback, effects)) in specs.iter().zip(answers) {
+    for (spec, (answer, fallback, effects, _)) in specs.iter().zip(answers) {
         outcome.total += 1;
         reported |= fallback.is_some();
         if fallback == Some(true) {

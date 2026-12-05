@@ -35,11 +35,11 @@ whether to ship.
 | --- | ---: | ---: | --- | --- |
 | Ruby | 6.9-9.5 µs (Fiddle + JSON) | 0.36-1.15 µs (magnus extension) | **4.4x faster** (3.6-7x per function) | ship |
 | Python | 11.7 µs (JSON) | about 0.3 µs (direct PyO3 conversion) | **1.35x faster** (1.5-1.9x on most calls) | ship |
-| C | - | no crossing: linked directly | 0.87x: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 0.5-0.7x | optimize or keep the slower ones |
-| Java | about 1.7 µs (JNI + JSON) | 30-800 ns (typed JNI and binary wire) | 0.18x | port bigger units |
-| Go | 2.6 µs (cgo + JSON) | 0.11-0.42 µs (typed cgo and binary wire) | 0.04x | port bigger units |
-| PHP | - | 1.1-2.6 µs (`ext-ffi` + JSON, the first PHP bridge) | 0.09x (0.05-0.42x per function) | port bigger units |
-| C# | - | 0.56-3.3 µs (P/Invoke + JSON, the first C# bridge) | 0.03x (0.01-0.06x per function) | port bigger units |
+| C | - | no crossing: linked directly | 1.1x slower: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 1.4-2.0x slower | optimize or keep the slower ones |
+| Java | about 1.7 µs (JNI + JSON) | 30-800 ns (typed JNI and binary wire) | 5.6x slower | port bigger units |
+| Go | 2.6 µs (cgo + JSON) | 0.11-0.42 µs (typed cgo and binary wire) | about 25x slower | port bigger units |
+| PHP | - | 1.1-2.6 µs (`ext-ffi` + JSON, the first PHP bridge) | about 11x slower (2.4-20x slower per function) | port bigger units |
+| C# | - | 0.56-3.3 µs (P/Invoke + JSON, the first C# bridge) | about 33x slower (17-100x slower per function) | port bigger units |
 
 Lists, maps, structs and several results in Go and Java cross as a binary wire generated per
 type: Go's `WordFreq` (a map) went from 5.1 to 1.0 µs, `Midpoint` (a struct) from 7.2 to 1.0 µs;

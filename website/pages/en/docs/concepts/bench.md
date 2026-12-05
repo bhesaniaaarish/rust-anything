@@ -9,7 +9,7 @@ description: bench times the recorded cases on the original and on the Rust, bri
 rust-anything bench <crate>
 ```
 
-`bench` times the recorded cases on the original and on the built Rust module, bridge included, and returns the rows and a verdict with advice: ship, keep the slower functions in the source language, or port a bigger unit. A speedup below 1 means the port is slower as its callers call it. `--min-ms` sets the minimum measured time per function and side (default 200).
+`bench` times the recorded cases on the original and on the built Rust module, bridge included, and returns the rows and a verdict with advice: ship, keep the slower functions in the source language, or port a bigger unit. When the port is slower, `bench` prints it as "N.Nx slower" (the speedup turned round), in each row and in the overall line, never as a number below 1; `--json` gives the raw ratio in `speedup`, below 1 when the port is slower. `--min-ms` sets the minimum measured time per function and side (default 200).
 
 Follow the verdict. Do not ship a port that makes callers slower without saying so.
 
@@ -27,11 +27,11 @@ Measured per call on real code ([six languages](/docs/real-world/six-languages))
 | --- | --- | --- |
 | Ruby | **4.4x faster** (3.6-7x per function) | ship |
 | Python | **1.35x faster** (1.5-1.9x on most calls) | ship |
-| C | 0.87x: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 0.5-0.7x | optimize or keep the slower ones |
-| Java | 0.18x | port bigger units |
-| Go | 0.04x | port bigger units |
+| C | 1.1x slower: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 1.4-2.0x slower | optimize or keep the slower ones |
+| Java | 5.6x slower | port bigger units |
+| Go | about 25x slower | port bigger units |
 
-All 29 functions of x18n's core that can move without an API change were ported: every gate passes and 7,925 recorded cases match exactly, and `bench` showed the ports are slower than the TS as called from JS, because the bridge costs more than the work ([report](https://github.com/erkamyaman/rust-anything/blob/main/demo/x18n-core/README.md)). vercel/ms ran at 0.56x per call over its recorded cases ([case study](/docs/real-world/vercel-ms)).
+All 29 functions of x18n's core that can move without an API change were ported: every gate passes and 7,925 recorded cases match exactly, and `bench` showed the ports are slower than the TS as called from JS, because the bridge costs more than the work ([report](https://github.com/erkamyaman/rust-anything/blob/main/demo/x18n-core/README.md)). The Rust port of vercel/ms ran at 1.8x slower per call over its recorded cases ([case study](/docs/real-world/vercel-ms)).
 
 ## What wins: moving the loop
 

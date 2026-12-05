@@ -22,6 +22,8 @@ Tool `bridge` · CLI `rust-anything bridge`
 
 Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. Read the repository's port rules (`rules`) before writing the port.
 
+Runs rustfmt and gofmt on the generated code.
+
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `root` | string | yes | Repository root. |
@@ -41,6 +43,8 @@ Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wa
 Tool `refresh` · CLI `rust-anything refresh`
 
 Regenerate a crate's bindings and its language wrapper (the JS loader, the Python package or the generated wrapper file) from the signatures in src/port.rs, after changing them, adding any new batch classes. Never touches port.rs.
+
+Runs rustfmt and gofmt on the generated code.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -130,7 +134,7 @@ Runs the original's code or commands.
 
 Tool `go` · CLI `rust-anything go`
 
-The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed): `thin` means too few recorded cases to trust a port against; cases accepted through known-diffs.jsonl stop it at `gate_failed`; `slower` means it matches but `bench` times it slower than the original as its callers call it, so it stays off; `on` means everything passed and the unit is switched on; `passed` means everything passed but this language is switched with the shadow module instead. Also returns the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).
+The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed): `thin` means too few recorded cases to trust a port against; cases accepted through known-diffs.jsonl stop it at `mismatch`; `slower` means it matches but `bench` times it slower than the original as its callers call it, so it stays off; `on` means everything passed and the unit is switched on; `passed` means everything passed, but the caller still has to switch the unit with the shadow module (`next` says how) because this language is switched that way rather than by `enable`. Also returns the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).
 
 May overwrite files, runs the original's code or commands.
 
@@ -151,7 +155,7 @@ Tool `enable` · CLI `rust-anything enable`
 
 Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; `force` goes past those too and says so in the result `notes` and the audit log.
 
-May overwrite files.
+May overwrite files, runs cargo and the built module.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -246,7 +250,7 @@ Read-only.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `repo` | string | yes | Repository root. |
+| `repo` | string | yes | Repository root, or a crate folder made by `bridge`. |
 | `crates` | string[] |  | Folders with crates kept outside the repository. |
 
 ## Read the audit log
@@ -339,7 +343,7 @@ Runs the original's code or commands.
 | `name` | string |  | Name the app is invoked by in its docs. |
 | `timeout` | integer |  | Seconds before a run is killed. Saved with the cases and used by replay; a later record keeps the saved one (30 seconds unless it was changed). |
 | `traps` | boolean |  | Add semantic-trap cases (default true). |
-| `http` | boolean |  | The app is a server: `run` starts it (it takes its port from PORT or {port}); cases are requests from curl lines in its docs, `inputs` ({"name", "method", "path", "headers", "body" \| "body_base64" \| "body_file"}) and traps. Pass `false` to drop a saved server recording and record as a CLI again. |
+| `http` | boolean |  | The app is a server: `run` starts it (it takes its port from PORT or {port}); cases are requests from curl lines in its docs, `inputs` ({"name", "method", "path", "headers", "body" \| "body_base64" \| "body_file"}) and traps. Inputs may include flow settings (expect_status, capture, response_refs) to use response IDs in later path segments. Pass `false` to drop a saved server recording and record as a CLI again. |
 | `port` | integer |  | A port the server always listens on (implies http); 0 removes a saved fixed port. |
 | `effects` | string[] |  | Record what leaves the process: "http" (a local sink set as HTTP_PROXY, http_proxy and RUST_ANYTHING_HTTP_SINK), "smtp" (a local mail server, SMTP_HOST and SMTP_PORT, recording decoded headers and MIME parts) and "smtp-raw" (raw MIME DATA). Each case stores what reached them, in order, and replay compares it. |
 | `effect_env` | string[] |  | Point the app's own settings at a sink: VAR=http-url, VAR=smtp-host, VAR=smtp-port or VAR=smtp-url. |
@@ -370,7 +374,7 @@ Runs the original's code or commands.
 | `build` | string |  | Command line of the build to test; the original when omitted. |
 | `port` | integer |  | Servers: the port the build always listens on; otherwise it gets a free one through PORT and {port}. |
 | `timeout` | integer |  | Seconds before a run is killed (default: the one saved by `app record`, 30 seconds unless it was changed). |
-| `case` | string |  | Replay only this case, by the name the report gives it (a library: only this unit): the fast loop for fixing one mismatch. |
+| `case` | string |  | Replay this case by name (a library: only this unit). HTTP flow cases also execute and check all earlier cases to restore their state. |
 | `redact` | boolean |  | Write the report and return mismatches as shapes only (no outputs, arguments or request paths). |
 
 ## Scaffold Rust front door

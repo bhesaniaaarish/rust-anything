@@ -30,6 +30,6 @@ Often not, and `analyze` tells you where. C that touches hardware registers, rel
 
 ## Speed
 
-There is no crossing: the Rust code is compared with the C code directly. On the glibc facade, `bench` measured 0.87x overall: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 0.5-0.7x.
+There is no crossing: the Rust code is compared with the C code directly. On the glibc facade, `bench` measured 1.1x slower overall: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 1.4-2.0x slower.
 
 Details: [Six languages](/docs/real-world/six-languages).
