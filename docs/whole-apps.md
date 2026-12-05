@@ -276,6 +276,53 @@ rust-anything app lift .
   for any method, `*` for everything else; the glue gets the route, its parameters and the
   request. `lift` removes the proxy; HTTP cases then run in CI with `app replay`.
 
+#### Requests that depend on a previous response
+
+For a create/read/update workflow, the server may generate a different resource ID on every
+run. Add `flow` to an input to capture that ID and use it in later request paths:
+
+```jsonl
+{"name":"01-create","method":"POST","path":"/orders","headers":{"Content-Type":"application/json"},"body":"{\"quantity\":3,\"unit_price\":12}","flow":{"expect_status":201,"capture":{"order_id":"/id"}}}
+{"name":"02-read","path":"/orders/{{order_id}}","flow":{"expect_status":200,"response_refs":{"/id":"order_id"}}}
+{"name":"03-cancel","method":"POST","path":"/orders/{{order_id}}/cancel","flow":{"expect_status":200}}
+{"name":"04-confirm","path":"/orders/{{order_id}}","flow":{"expect_status":200,"response_refs":{"/id":"order_id"}}}
+```
+
+Use this JSONL file with `app record . --http --inputs flow.jsonl --no-traps -- <server command>`,
+then `app replay . --build "<rewrite command>"`. The existing comparison checks the final
+order state and all other response fields; the response ID must match the resource created
+in that same run.
+
+For file-backed state, use `--fresh db.json --arg db.json`. Put the database argument in
+`--arg`, not in the server command, whose file arguments resolve against the repository.
+If JSON key order and formatting are not part of the API contract, use the existing
+`--normalize key-order` option.
+
+- Cases still execute in name order. Each run has its own bindings. `capture` maps a unique
+  binding name to a JSON pointer; names are ASCII identifiers such as `order_id`, and values
+  must be nonempty strings or integers.
+- `{{name}}` must occupy a complete path segment and refer to an earlier capture. Its value
+  is URL-encoded as one segment. Query, header and request-body substitution are not supported.
+- Every flow step requires `expect_status`. A failed request, unexpected status, missing value
+  or mismatched `response_refs` stops recording or replay. It cannot become a passing baseline,
+  even with `RUST_ANYTHING_ALLOW_DROPPED`. Other response differences are compared after
+  the sequence finishes; they do not prevent later writes.
+- Captured fields and explicit `response_refs` are compared by binding name and JSON type,
+  after checking their values within the run. With a stable baseline, a string ID changing
+  to an integer is a difference. Existing normalizers still apply: if the original itself
+  changes ID type between recording runs, the body is reported as noisy. Review that noise
+  before relying on the recording. Other fields, headers and side effects keep their existing
+  comparisons.
+- `app replay --case 04-confirm` executes and checks all cases through `04-confirm`, including
+  the cancellation. It does not replay just the steps that capture an ID.
+- Flow inputs are not mutated into traps. Other inputs and the unknown-route trap retain their
+  existing behavior. Without `flow`, paths and single-case replay behave as before.
+
+The saved case includes a `[flow]` table and `recorded_path`, the concrete path sent on the
+first recording run. Route evidence and front-door suggestions use that concrete path;
+replay resolves the template afresh. Existing tools that predate this recording format do
+not understand these bindings: use a version that supports flows to replay these cases.
+
 #### Shadow live traffic
 
 Recorded cases cover what the docs, `--inputs` and traps thought of. `app shadow` checks a build

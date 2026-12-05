@@ -2740,3 +2740,154 @@ fn shadow_names_a_request_the_original_did_not_answer() {
     assert_eq!(problem.field, "original", "{outcome:?}");
     assert!(problem.detail.contains("not sent"), "{}", problem.detail);
 }
+
+const FLOW_INPUTS: &str = r#"{"name":"01-create","method":"POST","path":"/items","flow":{"expect_status":201,"capture":{"item":"/id"}}}
+{"name":"02-read","path":"/items/{{item}}","flow":{"expect_status":200,"response_refs":{"/id":"item"}}}
+{"name":"03-close","method":"POST","path":"/items/{{item}}/close","flow":{"expect_status":200}}
+{"name":"04-confirm","path":"/items/{{item}}","flow":{"expect_status":200,"response_refs":{"/id":"item"}}}
+{"name":"05-delete","method":"POST","path":"/items/{{item}}/delete","flow":{"expect_status":200}}
+"#;
+
+fn flow_repo(tag: &str) -> Option<(common::Scratch, &'static str)> {
+    let python = common::python()?;
+    let repo = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-http-flow-{tag}-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        repo.join("server.py"),
+        include_str!("fixtures/http/flow.py"),
+    )
+    .unwrap();
+    std::fs::write(repo.join("inputs.jsonl"), FLOW_INPUTS).unwrap();
+    Some((repo, python))
+}
+
+fn flow_record(repo: &Path, python: &str) -> std::process::Output {
+    ra(
+        repo,
+        None,
+        &[
+            "--http",
+            "--no-traps",
+            "--inputs",
+            "inputs.jsonl",
+            "--",
+            python,
+            "server.py",
+        ],
+    )
+}
+
+fn flow_replay(repo: &Path, python: &str, mode: &str, case: Option<&str>) -> std::process::Output {
+    let mut cmd = common::cli();
+    cmd.args(["app", "replay"])
+        .arg(repo)
+        .args(["--build", &format!("{python} server.py {mode}"), "--json"])
+        .current_dir(repo);
+    if let Some(case) = case {
+        cmd.args(["--case", case]);
+    }
+    cmd.output().unwrap()
+}
+
+fn flow_success(out: &std::process::Output) -> serde_json::Value {
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn http_flow_reuses_new_ids_and_checks_the_mutating_prefix() {
+    let Some((repo, python)) = flow_repo("prefix") else {
+        return;
+    };
+    let recorded = flow_record(&repo, python);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            flow_success(&flow_replay(&repo, python, "correct", None))["passed"],
+            5
+        );
+    }
+    std::fs::remove_file(repo.join("deleted")).unwrap();
+    let partial = flow_success(&flow_replay(&repo, python, "correct", Some("04-confirm")));
+    assert_eq!(partial["passed"], 4);
+    assert_eq!(partial["total"], 4);
+    assert!(
+        !repo.join("deleted").exists(),
+        "prefix replay sent a later write"
+    );
+    let broken = flow_replay(&repo, python, "broken_close", Some("04-confirm"));
+    assert_eq!(broken.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&broken.stdout).unwrap();
+    assert_eq!(report["passed"], 3);
+    assert_eq!(report["failures"][0]["case"], "04-confirm");
+    assert_eq!(
+        report["failures"][0]["problems"][0]["at"]["path"],
+        "$.state"
+    );
+}
+
+#[test]
+fn http_flow_rejects_wrong_references_and_statuses_before_later_writes() {
+    let Some((repo, python)) = flow_repo("abort") else {
+        return;
+    };
+    let recorded = flow_record(&repo, python);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    std::fs::remove_file(repo.join("deleted")).unwrap();
+    for (mode, error) in [
+        ("wrong_ref", "does not match binding"),
+        ("bad_status", "expected flow status 200, got 500"),
+    ] {
+        let out = flow_replay(&repo, python, mode, None);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(error), "{stderr}");
+        assert!(
+            !repo.join("deleted").exists(),
+            "replay continued after {mode}"
+        );
+    }
+}
+
+#[test]
+fn http_flow_invalid_dependencies_do_not_start_a_server_or_replace_cases() {
+    let Some((repo, python)) = flow_repo("invalid") else {
+        return;
+    };
+    let recorded = flow_record(&repo, python);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let case = repo.join("rust/app-cases/http/01-create.toml");
+    let before = std::fs::read(&case).unwrap();
+    std::fs::remove_file(repo.join("started")).unwrap();
+    std::fs::write(
+        repo.join("inputs.jsonl"),
+        FLOW_INPUTS.replace("{{item}}", "{{missing}}"),
+    )
+    .unwrap();
+    let out = flow_record(&repo, python);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("no earlier capture"),
+        "{stderr}"
+    );
+    assert!(!repo.join("started").exists());
+    assert_eq!(std::fs::read(case).unwrap(), before);
+}

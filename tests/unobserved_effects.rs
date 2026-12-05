@@ -366,6 +366,26 @@ fn c_keeps_a_void_function_without_out_parameters_but_records_back_the_out_ones(
 }
 
 #[test]
+fn c_keeps_callers_of_printing_helpers() {
+    assert_split(
+        Lang::C,
+        "m.c",
+        "#include <stdio.h>\n\
+         static void emit(int n) { printf(\"%d\\n\", n); }\n\
+         static void relay(int n) { emit(n); }\n\
+         int announce(int n) { relay(n); return n; }\n\
+         int direct(int n) { printf(\"%d\\n\", n); return n; }\n\
+         static int twice(int n) { return n * 2; }\n\
+         int quiet(int n) { return twice(n); }\n",
+        "quiet",
+        &[
+            ("announce", "prints through static helper `relay`"),
+            ("direct", "prints"),
+        ],
+    );
+}
+
+#[test]
 fn a_function_that_returns_nothing_is_kept_even_when_it_does_nothing_visible() {
     let cases: &[(Lang, &str, &str, &str, &str)] = &[
         (

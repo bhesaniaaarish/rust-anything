@@ -413,6 +413,17 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
             name = j.name
         ));
     }
+    let defaults: Vec<&&str> = files
+        .iter()
+        .filter(|file| has_default_export(&manifest.root.join(file)))
+        .collect();
+    for file in &files {
+        let target = relative(&dir, &manifest.root.join(file));
+        code.push_str(&format!("\nexport * from '{target}'\n"));
+        if defaults.len() == 1 && defaults[0] == file {
+            code.push_str(&format!("export {{ default }} from '{target}'\n"));
+        }
+    }
     std::fs::write(&path, with_kill_switch(&code, &manifest.crate_name))
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(ShadowOutcome {
@@ -434,6 +445,19 @@ fn kept_first(manifest: &Manifest) -> String {
     crate::bridge::kept_cut_over(&manifest.js_only, manifest.language.name(), None)
         .map(|note| format!("; {note}"))
         .unwrap_or_default()
+}
+
+fn has_default_export(path: &std::path::Path) -> bool {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    src.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("export default ")
+            || trimmed.starts_with("export default{")
+            || trimmed.starts_with("export default(")
+            || (trimmed.starts_with("export {") && trimmed.contains("as default"))
+    })
 }
 
 fn with_kill_switch(text: &str, crate_name: &str) -> String {
@@ -948,6 +972,107 @@ mod tests {
             serde_json::json!({ "calls": 3, "mismatches": 3 }),
             "a port answering what an unencodable result is named as is no match"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_reexports_constants_and_default() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export const SEP = '-'\n\
+                      export function trim(s: string): string { return s.trim() }\n\
+                      export default function slug(s: string): string { return trim(s).toLowerCase().replace(/ +/g, SEP) }\n";
+        let (root, crate_dir) = bridged("slug-ts", "slug.ts", source);
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.default(' Hello World '), mod.SEP)",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_of_a_folder_with_two_default_exports_still_loads() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-shadow-two-defaults-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(
+            root.join("lib/a.ts"),
+            "export function plus1(n: number): number { return n + 1 }\n\
+             export default function a(n: number): number { return plus1(n) * 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/b.ts"),
+            "export function minus1(n: number): number { return n - 1 }\n\
+             export default function b(n: number): number { return minus1(n) * 3 }\n",
+        )
+        .unwrap();
+        let crate_dir = root.join("rust/lib-rs");
+        crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: "lib",
+            kind: None,
+            out: Some(crate_dir.clone()),
+            name: Some("lib-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: Default::default(),
+        })
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let text = std::fs::read_to_string(&shadow.path).unwrap();
+        assert!(!text.contains("export { default }"), "{text}");
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.plus1(1), mod.minus1(1))",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2 0");
         let _ = std::fs::remove_dir_all(root);
     }
 

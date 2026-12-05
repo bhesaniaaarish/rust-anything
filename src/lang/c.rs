@@ -1,7 +1,7 @@
 //! C: build folders, `#include`s, risks, and exported functions whose signatures a drop-in
 //! `extern "C"` replacement can take over: scalars and `const char *` in, scalars out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -959,6 +959,152 @@ pub fn crosses_abi(f: &ExportedFn) -> bool {
         && f.params.iter().all(|p| p.ts_type != "unknown")
 }
 
+fn first_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")
+}
+
+/// The bound name and, for a function, the declarator that owns its parameters.
+fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, Option<Node<'_>>)> {
+    let mut function = None;
+    loop {
+        match decl.kind() {
+            "identifier" => return Some((decl, function)),
+            "function_declarator" => function = Some(decl),
+            "pointer_declarator" | "array_declarator" => function = None,
+            _ => {}
+        }
+        decl = if decl.kind() == "parenthesized_declarator" {
+            first_non_comment(decl)?
+        } else {
+            decl.child_by_field_name("declarator")?
+        };
+    }
+}
+
+fn matching_calls<'tree, 's>(
+    body: Node<'tree>,
+    parameters: Option<Node<'tree>>,
+    source: &'s str,
+    matches_name: impl Fn(&str) -> bool,
+) -> Vec<(&'s str, Node<'tree>)> {
+    let mut shadowed = HashMap::<&str, Vec<std::ops::Range<usize>>>::new();
+    for param in parameters.into_iter().flat_map(named_children) {
+        if let Some((name, _)) = param.child_by_field_name("declarator").and_then(binding)
+            && matches_name(text(name, source))
+        {
+            let name = text(name, source);
+            shadowed.entry(name).or_default().push(body.byte_range());
+        }
+    }
+
+    let mut calls = Vec::new();
+    syntax::walk(body, |node| match node.kind() {
+        "declaration" => {
+            let scope = std::iter::successors(node.parent(), |n| n.parent())
+                .find(|n| matches!(n.kind(), "compound_statement" | "for_statement"));
+            let Some(scope) = scope else { return };
+            let mut cursor = node.walk();
+            for decl in node.children_by_field_name("declarator", &mut cursor) {
+                let decl = if decl.kind() == "init_declarator" {
+                    let Some(inner) = decl.child_by_field_name("declarator") else {
+                        continue;
+                    };
+                    inner
+                } else {
+                    decl
+                };
+                if let Some((name, None)) = binding(decl)
+                    && matches_name(text(name, source))
+                {
+                    shadowed
+                        .entry(text(name, source))
+                        .or_default()
+                        .push(decl.end_byte()..scope.end_byte());
+                }
+            }
+        }
+        "call_expression" => {
+            let Some(mut callee) = node.child_by_field_name("function") else {
+                return;
+            };
+            while callee.kind() == "parenthesized_expression" {
+                let Some(inner) = first_non_comment(callee) else {
+                    return;
+                };
+                callee = inner;
+            }
+            let name = text(callee, source);
+            if callee.kind() == "identifier" && matches_name(name) {
+                calls.push((name, node, callee.start_byte()));
+            }
+        }
+        _ => {}
+    });
+    calls
+        .into_iter()
+        .filter(|(name, _, pos)| {
+            !shadowed
+                .get(name)
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope.contains(pos)))
+        })
+        .map(|(name, call, _)| (name, call))
+        .collect()
+}
+
+fn is_static(node: Node<'_>, source: &str) -> bool {
+    named_children(node)
+        .iter()
+        .any(|c| c.kind() == "storage_class_specifier" && text(*c, source) == "static")
+}
+
+/// Start from the printers and follow reverse edges so recursive helpers are visited once.
+fn printing_helpers<'s>(definitions: &[Node<'_>], source: &'s str) -> HashSet<&'s str> {
+    let helpers: Vec<_> = definitions
+        .iter()
+        .copied()
+        .filter(|&node| is_static(node, source))
+        .filter_map(|node| {
+            let (name, function) = binding(node.child_by_field_name("declarator")?)?;
+            let body = node.child_by_field_name("body")?;
+            Some((
+                text(name, source),
+                function?.child_by_field_name("parameters"),
+                body,
+            ))
+        })
+        .collect();
+    let names: HashSet<_> = helpers.iter().map(|&(name, _, _)| name).collect();
+    let mut printing = HashSet::new();
+    let mut callers = HashMap::<&str, Vec<&str>>::new();
+    for (name, parameters, body) in helpers {
+        for (callee, call) in matching_calls(body, parameters, source, |name| {
+            names.contains(name) || super::effects::c_output_name(name)
+        }) {
+            if names.contains(callee) {
+                callers.entry(callee).or_default().push(name);
+            } else if callee != "write"
+                || call
+                    .child_by_field_name("arguments")
+                    .and_then(first_non_comment)
+                    .is_some_and(|fd| super::effects::is_console_descriptor(text(fd, source)))
+            {
+                printing.insert(name);
+            }
+        }
+    }
+    let mut pending: Vec<_> = printing.iter().copied().collect();
+    while let Some(name) = pending.pop() {
+        for &caller in callers.get(name).into_iter().flatten() {
+            if printing.insert(caller) {
+                pending.push(caller);
+            }
+        }
+    }
+    printing
+}
+
 /// Non-`static` function definitions in `.c` files.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".c") {
@@ -967,15 +1113,14 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    let definitions: Vec<_> = named_children(tree.root_node())
+        .into_iter()
+        .filter(|node| node.kind() == "function_definition")
+        .collect();
+    let printing = printing_helpers(&definitions, source);
     let mut out = Vec::new();
-    for node in named_children(tree.root_node()) {
-        if node.kind() != "function_definition" {
-            continue;
-        }
-        if named_children(node)
-            .iter()
-            .any(|c| c.kind() == "storage_class_specifier" && text(*c, source) == "static")
-        {
+    for node in definitions {
+        if is_static(node, source) {
             continue;
         }
         let base = base_type(node, source);
@@ -1079,6 +1224,21 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         if blocker.is_none() {
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             blocker = super::effects::reason(super::Lang::C, &names, text(node, source));
+        }
+        if blocker.is_none()
+            && !printing.is_empty()
+            && let Some(body) = node.child_by_field_name("body")
+            && let Some((helper, _)) = matching_calls(
+                body,
+                function.child_by_field_name("parameters"),
+                source,
+                |name| printing.contains(name),
+            )
+            .first()
+        {
+            blocker = Some(format!(
+                "prints through static helper `{helper}`: the recording only compares return values, not output"
+            ));
         }
         out.push(ExportedFn {
             name,
@@ -1234,6 +1394,90 @@ mod tests {
         // `uintptr_t` is a pointer-sized unsigned integer.
         assert_eq!(scalar("uintptr_t").map(|t| t.1), Some("usize"));
         assert_eq!(scalar("uintptr_t").map(|t| t.0), Some("int"));
+    }
+
+    #[test]
+    fn printing_reaches_callers_through_local_static_helpers() {
+        let exports = exports(
+            "demo.c",
+            r#"
+                #include <stdio.h>
+                #include <unistd.h>
+                static int relay(int n);
+                static int emit(int n) {
+                    if (n > 0) return relay(n - 1);
+                    printf("%d\n", n);
+                    return n;
+                }
+                static int relay(int n) { return emit(n); }
+                static int twice(int n) { return n * 2; }
+                int announce(int n) { return relay(n); }
+                int quiet(int n) { return twice(n); }
+                static int log_fd(int n) { write(STDOUT_FILENO, "x", 1); return n; }
+                int announce_fd(int n) { return (log_fd)(n); }
+                int shadowed(int n) {
+                    int (*emit)(int) = twice;
+                    return emit(n);
+                }
+                int outside_shadow(int n) {
+                    {
+                        int (*emit)(int) = twice;
+                        n = emit(n);
+                    }
+                    return emit(n);
+                }
+                int member(int n) {
+                    struct callbacks { int (*emit)(int); } ops = { twice };
+                    return ops.emit(n);
+                }
+            "#,
+        );
+        let blocker = |name: &str| {
+            exports
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        assert!(blocker("announce").is_some_and(|why| why.contains("static helper `relay`")));
+        assert!(blocker("announce_fd").is_some_and(|why| why.contains("static helper `log_fd`")));
+        assert!(blocker("outside_shadow").is_some_and(|why| why.contains("static helper `emit`")));
+        for name in ["quiet", "shadowed", "member"] {
+            assert_eq!(blocker(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn printing_helpers_use_calls_and_their_own_parameter_scope() {
+        let exports = exports(
+            "demo.c",
+            r#"
+                #include <stdio.h>
+                static int emit(int n) { printf("%d\n", n); return n; }
+                static int twice(int n) { return n * 2; }
+                int commented(int n) {
+                    int (/* note */ *emit)(int) = twice;
+                    return emit(n);
+                }
+                int comment_before_callee(int n) { return (/* note */ emit)(n); }
+                static int (*relay(int (*emit)(int), int n))(int) {
+                    emit(n);
+                    return twice;
+                }
+                int callback(int n) { return relay(twice, n)(n); }
+                static int identity(int n) { int printf(const char *, ...); return n; }
+                int prototype(int n) { return identity(n); }
+                static int init_print(int n) { int written = printf("%d\n", n); return written; }
+                int initializer(int n) { return init_print(n); }
+            "#,
+        );
+        let kept: Vec<_> = exports
+            .iter()
+            .filter(|entry| entry.blocker.is_some())
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(kept, ["comment_before_callee", "initializer"]);
     }
 
     #[test]
