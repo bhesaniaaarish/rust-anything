@@ -127,6 +127,56 @@ public final class Query {
 }
 
 #[test]
+fn a_seam_over_a_bigdecimal_method_is_bridged_and_one_over_state_is_not() {
+    // `BigDecimal` keeps `fee` in Java but is no state, so the text seam over it is bridged;
+    // `localized` also reads a singleton, which its seam inherits.
+    let fees = r#"package mini;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+public final class Fees {
+    public static BigDecimal fee(BigDecimal amount) {
+        return amount.multiply(new BigDecimal("0.0175")).setScale(2, RoundingMode.HALF_UP);
+    }
+    public static BigDecimal localized(BigDecimal amount) {
+        return amount.add(new BigDecimal(Config.instance().getLocale().length()));
+    }
+    public static String feeText(String amount) { return fee(new BigDecimal(amount)).toString(); }
+    public static String localizedText(String amount) {
+        return localized(new BigDecimal(amount)).toString();
+    }
+}
+"#;
+    let root = project(
+        "bigdecimal",
+        &[("mini/Config.java", CONFIG), ("mini/Fees.java", fees)],
+    );
+    let result = bridge_unit(Lang::Java, &root, "mini");
+    std::fs::remove_dir_all(&root).unwrap();
+    let (exports, kept) = result.unwrap();
+    assert_eq!(exports, ["feeText"], "{kept:?}");
+    let reason = |name: &str| {
+        kept.iter()
+            .find(|k| k.starts_with(&format!("{name}: ")))
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is not kept: {kept:?}"))
+    };
+    assert!(
+        reason("fee").contains("uses `java.math.BigDecimal`, an immutable JDK value"),
+        "{kept:?}"
+    );
+    assert_eq!(
+        reason("localized"),
+        "localized: reads app state (`Config.instance`)"
+    );
+    assert!(
+        reason("localizedText").contains("which reads app state (`Config.instance`)"),
+        "{kept:?}"
+    );
+}
+
+#[test]
 fn a_call_to_a_function_kept_for_its_signature_alone_does_not_keep_the_caller() {
     let source = r#"package mini;
 

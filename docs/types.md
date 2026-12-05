@@ -194,11 +194,17 @@ and so are any other returned pointer ("who frees it must be designed") and vari
 | `Object` | refused | values of any type |
 | `TreeSet<String>`, `SortedSet<String>`, `NavigableSet<String>`, `LinkedHashSet<String>` | `Vec<String>` | in the set's order; repeated elements are a mismatch |
 | `Set<String>`, `HashSet<String>` | refused | an unordered collection |
-| `BigInteger`, `BigDecimal` | refused | uses the class |
+| `BigInteger`, `BigDecimal` | refused | an immutable JDK value: bridge a `public static` seam that takes and returns its `toString()` text |
 | `Function<Integer, Integer>`, `Runnable` | refused | takes or returns a function |
 | `Stream<String>` | refused | a lazy sequence |
 
 Generic and variadic methods are refused.
+
+`java.math.BigDecimal` and `BigInteger` hold no state, so unlike other classes their reason is not
+passed to callers: a seam such as `String feeText(String amount)` that returns
+`Fees.fee(new BigDecimal(amount)).toString()` is bridged. A method that also reads a singleton, a
+static field, the clock or the default locale keeps that reason, and a project class named
+`BigDecimal` is still a class.
 
 ## Kotlin
 

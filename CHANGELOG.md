@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Java: a method that takes or returns `java.math.BigDecimal` or `BigInteger` still stays in Java,
+  but its reason now calls it an immutable JDK value, suggests a `public static` seam that takes and
+  returns its `toString()` text, and is no longer passed to its callers, so such a seam over money
+  code can be bridged. A method that also reads a singleton, a static field, the clock or the
+  default locale keeps that reason, and callers inherit it as before.
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function

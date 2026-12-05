@@ -96,6 +96,15 @@ reason starts with `lang::reads_app_state`, and `lang::holds_state` is what
 `bridge::state_through_calls` passes on to callers. A new reason a caller should inherit belongs
 in `holds_state`.
 
+**A money seam was kept in Java for the value it passed.** A `public static String feeText(String)`
+that called `Fees.fee(BigDecimal)` inherited "uses the class `BigDecimal`" through
+`bridge::state_through_calls`, as if an immutable number were app state, so no `BigDecimal` logic
+could be ported. `java.math.BigDecimal` and `BigInteger` now get their own reason
+(`java::JDK_VALUE_PREFIX`), which `lang::holds_state` does not pass on; a method that takes one and
+also reads a singleton, a static field, the clock or the default locale keeps the state reason,
+which callers do inherit. A project class named `BigDecimal` is still a class. A seam also needs a
+name of its own in the package: `bridge` names exports by bare method name.
+
 **A bridge found no functions in a module that exports a list.** `export { a, b as c }` was not
 read. `ts/exports.rs` reads export lists; check `bridge` on a unit written that way.
 
