@@ -2005,6 +2005,9 @@ fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<Str
                     _ => Param {
                         name: name(inner),
                         ts_type: ty,
+                        native_type: p
+                            .child_by_field_name("type")
+                            .and_then(|t| literal_native(text(t, source))),
                         ..Default::default()
                     },
                 }
@@ -2021,6 +2024,9 @@ fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<Str
                     ts_type: ty,
                     optional: true,
                     default,
+                    native_type: p
+                        .child_by_field_name("type")
+                        .and_then(|t| literal_native(text(t, source))),
                     ..Default::default()
                 }
             }
@@ -2136,6 +2142,38 @@ fn class(path: &str, node: Node, source: &str, decorators: &[String]) -> Option<
     })
 }
 
+/// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can
+/// draw them: the hint maps to `int`, which says nothing about which ints the function takes.
+/// `None` among the values is skipped (the type already says `undefined`); any other value that
+/// is not an integer gives `None`.
+pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
+    let hint = hint.trim();
+    let hint = hint.strip_prefix("typing.").unwrap_or(hint);
+    let i = hint.find('[')?;
+    let args = split_top(hint[i + 1..].strip_suffix(']')?, ',');
+    match hint[..i].trim() {
+        "Annotated" => literal_ints(args.first()?),
+        "Literal" => {
+            let ints = args
+                .iter()
+                .map(|a| a.trim())
+                .filter(|a| *a != "None")
+                .map(|a| a.parse::<i64>().ok())
+                .collect::<Option<Vec<_>>>()?;
+            (!ints.is_empty()).then_some(ints)
+        }
+        _ => None,
+    }
+}
+
+/// The `native_type` of a parameter with this hint: the integer values of a `Literal`, written
+/// `Literal[1, 2, 3]`, which `record` draws from (`harness::args_for`).
+fn literal_native(hint: &str) -> Option<String> {
+    let ints = literal_ints(hint)?;
+    let ints: Vec<String> = ints.iter().map(i64::to_string).collect();
+    Some(format!("Literal[{}]", ints.join(", ")))
+}
+
 /// A Python type hint in the TS-like dialect: `list[str]` -> `string[]`, `Optional[int]` ->
 /// `int | undefined`, `Callable[...]` -> a function type (which keeps the export in Python).
 pub fn to_ts_type(hint: &str) -> String {
@@ -2185,11 +2223,28 @@ pub fn to_ts_type(hint: &str) -> String {
         "dict" | "Dict" | "Mapping" | "MutableMapping" if arg(0) == "string" => {
             format!("Record<string, {}>", arg(1))
         }
-        "Literal" => args
-            .iter()
-            .map(|a| a.trim().replace('"', "'"))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        // `Annotated[T, metadata...]` is `T`; the metadata is for tools that read it.
+        "Annotated" => arg(0),
+        "Literal" => {
+            let mut kinds: Vec<String> = Vec::new();
+            for a in &args {
+                let a = a.trim();
+                let digits = a.strip_prefix('-').unwrap_or(a);
+                let kind = if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                    "int".to_string()
+                } else if a == "True" || a == "False" {
+                    "boolean".to_string()
+                } else if a == "None" {
+                    "undefined".to_string()
+                } else {
+                    a.replace('"', "'")
+                };
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            kinds.join(" | ")
+        }
         "Callable" => "(...args: unknown[]) => unknown".into(),
         "Any" | "object" => "unknown".into(),
         // Tuples, sets, other dicts and named classes cross as JSON.
@@ -2244,6 +2299,42 @@ mod tests {
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
         assert!(to_ts_type("Callable[[int], str]").contains("=>"));
         assert_eq!(to_ts_type("tuple[int, int]"), "tuple");
+    }
+
+    #[test]
+    fn literal_and_annotated_hints_map_to_the_type_of_their_values() {
+        assert_eq!(to_ts_type("Literal[1, 2, 3]"), "int");
+        assert_eq!(to_ts_type("Literal[-1, 0]"), "int");
+        assert_eq!(to_ts_type("Literal[True]"), "boolean");
+        assert_eq!(to_ts_type("Literal[True, False]"), "boolean");
+        assert_eq!(to_ts_type("Literal['a', 'b']"), "'a' | 'b'");
+        assert_eq!(to_ts_type("Literal[1, 'a', True]"), "int | 'a' | boolean");
+        assert_eq!(to_ts_type("Literal[1, None]"), "int | undefined");
+        assert_eq!(to_ts_type("Annotated[int, 'items per page']"), "int");
+        assert_eq!(
+            to_ts_type("typing.Annotated[int, \"items per page\"]"),
+            "int"
+        );
+        assert_eq!(to_ts_type("Annotated[list[str], 'tags']"), "string[]");
+        assert_eq!(to_ts_type("Annotated[Literal[1, 2], 'level']"), "int");
+    }
+
+    #[test]
+    fn an_int_literal_parameter_keeps_its_values_for_record() {
+        let src = "from typing import Annotated, Literal\n\n\n\
+                   def level_fee(level: Literal[1, 2, 3]) -> int:\n    return level * 10\n\n\n\
+                   def page(n: Annotated[Literal[10, 20], 'size'] = 10, s: str = '') -> int:\n    return n\n";
+        let (fns, _) = exports("levels.py", src);
+        let level = &fns[0].params[0];
+        assert_eq!(level.ts_type, "int");
+        assert_eq!(level.native_type.as_deref(), Some("Literal[1, 2, 3]"));
+        let n = &fns[1].params[0];
+        assert_eq!(n.native_type.as_deref(), Some("Literal[10, 20]"));
+        assert_eq!(fns[1].params[1].native_type, None);
+        assert_eq!(literal_ints("Literal[1, None]"), Some(vec![1]));
+        assert_eq!(literal_ints("Literal[1, 'a']"), None);
+        assert_eq!(literal_ints("Literal[True]"), None);
+        assert_eq!(literal_ints("int"), None);
     }
 
     #[test]
