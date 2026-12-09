@@ -119,12 +119,24 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
             );
         }
     };
-    let functions: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
+    // Each ported name with the name of its bench row: `bench` times a class as `class <Name>`.
+    let ported: Vec<(&str, String)> = manifest
+        .exports
+        .iter()
+        .map(|f| (f.name.as_str(), f.name.clone()))
+        .chain(
+            manifest
+                .classes
+                .iter()
+                .map(|c| (c.name.as_str(), format!("class {}", c.name))),
+        )
+        .collect();
+    let names: Vec<&str> = ported.iter().map(|(name, _)| *name).collect();
     let unknown: Vec<&str> = settings
         .budgets
         .keys()
         .map(String::as_str)
-        .filter(|name| *name != EVERY && !functions.contains(name))
+        .filter(|name| *name != EVERY && !names.contains(name))
         .collect();
     if !unknown.is_empty() {
         return check(
@@ -136,7 +148,7 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
                     .map(|n| format!("`{n}`"))
                     .collect::<Vec<_>>()
                     .join(", "),
-                functions.join(", ")
+                names.join(", ")
             ),
             Some(format!("rename or remove those budgets in {FILE}")),
         );
@@ -164,7 +176,7 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
     let mut over = Vec::new();
     let mut within = 0;
     let mut untimed = Vec::new();
-    for name in &functions {
+    for (name, key) in &ported {
         let Some(budget) = settings
             .budgets
             .get(*name)
@@ -172,7 +184,7 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
         else {
             continue;
         };
-        let Some(row) = saved.rows.iter().find(|r| r.name == *name) else {
+        let Some(row) = saved.rows.iter().find(|r| r.name == *key) else {
             untimed.push(format!("`{name}` (bench has no time for it)"));
             continue;
         };
@@ -204,13 +216,13 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
     let mut detail = if over.is_empty() {
         format!(
             "{} within budget (bench at {})",
-            crate::report::count(within, "function"),
+            crate::report::count(within, "export"),
             saved.stamp.at
         )
     } else {
         format!(
             "{} over budget (bench at {}):\n{}",
-            crate::report::count(over.len(), "function"),
+            crate::report::count(over.len(), "export"),
             saved.stamp.at,
             over.join("\n")
         )
@@ -224,7 +236,7 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
         detail,
         (!passed).then(|| {
             format!(
-                "make those functions faster (`rust-anything profile` shows where the time goes), \
+                "make those faster (`rust-anything profile` shows where the time goes), \
                  or raise their budgets in {FILE}, then `rust-anything bench {bench}` and gate again"
             )
         }),
@@ -329,6 +341,62 @@ mod tests {
             stale.detail
         );
         let _ = std::fs::remove_dir_all(crate_dir.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_class_is_checked_against_its_bench_row_by_star_and_by_name() {
+        let class = crate::ts::exports::ExportedClass {
+            name: "Counter".into(),
+            file: "calc.py".into(),
+            line: 1,
+            constructor: Vec::new(),
+            methods: Vec::new(),
+            blocker: None,
+        };
+        for (name, budgets) in [
+            ("star", r#"{ "*": { "max_times_original": 1 } }"#),
+            ("named", r#"{ "Counter": { "max_times_original": 1 } }"#),
+        ] {
+            let (crate_dir, mut manifest) = crate_with(
+                &format!("class-{name}"),
+                Some(&format!(r#"{{ "budgets": {budgets} }}"#)),
+            );
+            manifest.classes.push(class.clone());
+            let rows = [
+                row("slow", 1_000.0, 500.0, false),
+                row("fast", 1_000.0, 500.0, false),
+                row("odd", 1_000.0, 500.0, false),
+                row("class Counter", 1_000.0, 9_550.0, false),
+            ];
+            save_bench(&crate_dir, Stamp::new(&crate_dir, "bench"), &rows);
+            let over = budgets_check(&crate_dir, &manifest).unwrap();
+            assert!(!over.passed, "{name}: {}", over.detail);
+            assert!(
+                over.detail
+                    .contains("`Counter`: 9.55x the original's time, over 1x"),
+                "{name}: {}",
+                over.detail
+            );
+            assert!(!over.detail.contains("`slow`:"), "{name}: {}", over.detail);
+
+            let rows = [
+                row("slow", 1_000.0, 500.0, false),
+                row("fast", 1_000.0, 500.0, false),
+                row("odd", 1_000.0, 500.0, false),
+                row("class Counter", 1_000.0, 500.0, false),
+            ];
+            save_bench(&crate_dir, Stamp::new(&crate_dir, "bench"), &rows);
+            let fine = budgets_check(&crate_dir, &manifest).unwrap();
+            assert!(fine.passed, "{name}: {}", fine.detail);
+            if name == "star" {
+                assert!(
+                    fine.detail.contains("4 exports within budget"),
+                    "{}",
+                    fine.detail
+                );
+            }
+            let _ = std::fs::remove_dir_all(crate_dir.parent().unwrap().parent().unwrap());
+        }
     }
 
     #[test]

@@ -520,12 +520,14 @@ checks for each of these.
   prints `progress` (passing, known-failing and failing cases of the total) and appends it with
   the time and the commit to `.rust-anything/progress.jsonl`; `gate --history` prints the last
   runs without running the gate.
-- **`budgets`**: `gate-settings.json` in the crate can give a function, or `*` for every
-  function, a performance budget: `{"budgets": {"slugify": {"max_times_original": 1.5, "max_ms":
-  0.05}}}`. `gate` compares it with the last `bench` of the same port version, which `bench` saves
-  in `.rust-anything/last-bench.json`; gate never runs `bench` itself, and without a current run it
-  says the budgets were not checked. A misspelled field, or a budget for a function the unit does
-  not port, fails the check.
+- **`budgets`**: `gate-settings.json` in the crate can give a function or a class, or `*` for
+  every function and class, a performance budget: `{"budgets": {"slugify":
+  {"max_times_original": 1.5, "max_ms": 0.05}}}`. `gate` compares it with the last `bench` of the
+  same port version, which `bench` saves in `.rust-anything/last-bench.json`; gate never runs
+  `bench` itself, and without a current run it says the budgets were not checked. A class is
+  checked against its `class <Name>` bench row (TS/JS and Python benches time classes; in other
+  languages a class budget reads as not checked). A misspelled field, or a budget for a function
+  or class the unit does not port, fails the check.
 - **`stdlib copies`**: a hand-written copy of a routine the original takes from its standard
   library usually differs on the routine's edge cases (Ruby's `File.extname("..png")` is empty).
   When the original calls one (file extension or basename, path joining, whitespace trimming,
