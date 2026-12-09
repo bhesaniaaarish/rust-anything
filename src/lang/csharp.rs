@@ -642,7 +642,10 @@ fn shape_members(node: Node, source: &str) -> Members {
         if node.kind() != "record_declaration" {
             return None;
         }
-        for p in named_children(*list) {
+        for p in named_children(*list)
+            .into_iter()
+            .filter(|p| p.kind() != "comment")
+        {
             let ty = p.child_by_field_name("type")?;
             let name = p.child_by_field_name("name")?;
             members.push((text(name, source).to_string(), text(ty, source).to_string()));
@@ -656,7 +659,7 @@ fn shape_members(node: Node, source: &str) -> Members {
                 "constructor_declaration" => {
                     let takes = m
                         .child_by_field_name("parameters")
-                        .is_some_and(|l| !named_children(l).is_empty());
+                        .is_some_and(|l| named_children(l).iter().any(|p| p.kind() != "comment"));
                     if takes {
                         return None;
                     }
@@ -1054,6 +1057,9 @@ fn method_export(
     let mut signature = Vec::new();
     if let Some(list) = method.child_by_field_name("parameters") {
         for p in named_children(list) {
+            if p.kind() == "comment" {
+                continue;
+            }
             if p.kind() != "parameter" {
                 blocker.get_or_insert_with(|| "is variadic (`params`)".into());
                 continue;
@@ -1324,6 +1330,20 @@ mod tests {
     }
 
     #[test]
+    fn comments_inside_the_parameter_list_are_not_parameters() {
+        let src = "namespace Demo;\npublic static class Calc\n{\n    public static int Clamp(\n        int v, // value to clamp\n        int lo, int hi /* inclusive bounds */) => System.Math.Min(System.Math.Max(v, lo), hi);\n}\n";
+        let fns = exports("src/Calc.cs", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let params: Vec<(&str, &str)> = fns[0]
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str()))
+            .collect();
+        assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+    }
+
+    #[test]
     fn maps_types() {
         assert_eq!(csharp_to_ts("List<string>").unwrap(), "string[]");
         assert_eq!(
@@ -1545,6 +1565,22 @@ mod tests {
                 .contains("`Holder.Amount` uses `decimal`")
         );
         SHAPES.with(|s| s.borrow_mut().clear());
+    }
+
+    #[test]
+    fn comments_inside_record_and_constructor_parameters_are_not_parameters() {
+        let src = "namespace A;\n\
+                   public record Point(double X /* across */, double Y // up\n);\n\
+                   public class Box { public Box(/* nothing */) {} public int N { get; set; } }\n";
+        let tree = syntax::parse(&language(), src).unwrap();
+        let mut shapes = HashMap::new();
+        collect_shapes(tree.root_node(), src, &mut shapes);
+        SHAPES.with(|s| *s.borrow_mut() = shapes);
+        let point = csharp_to_ts("Point");
+        let boxed = csharp_to_ts("Box");
+        SHAPES.with(|s| s.borrow_mut().clear());
+        assert_eq!(point.unwrap(), "{ X: number; Y: number }");
+        assert_eq!(boxed.unwrap(), "{ N: int }");
     }
 
     #[test]

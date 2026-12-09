@@ -543,7 +543,10 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         }
         let mut params = Vec::new();
         if let Some(list) = node.child_by_field_name("parameters") {
-            for (i, p) in named_children(list).into_iter().enumerate() {
+            let declared = named_children(list)
+                .into_iter()
+                .filter(|p| p.kind() != "comment");
+            for (i, p) in declared.enumerate() {
                 if p.kind() == "variadic_parameter_declaration" {
                     blocker.get_or_insert_with(|| "is variadic".into());
                 }
@@ -582,7 +585,10 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         let mut results: Vec<String> = Vec::new();
         if let Some(r) = node.child_by_field_name("result") {
             if r.kind() == "parameter_list" {
-                for p in named_children(r) {
+                for p in named_children(r)
+                    .into_iter()
+                    .filter(|p| p.kind() != "comment")
+                {
                     let t = p
                         .child_by_field_name("type")
                         .map_or("", |t| text(t, source))
@@ -1009,6 +1015,27 @@ mod tests {
         ] {
             assert!(unordered(map), "{map}");
         }
+    }
+
+    #[test]
+    fn comments_inside_parameter_and_result_lists_are_not_parameters() {
+        let src = "package calc\n\nfunc Clamp(\n\tv int, // value to clamp\n\tlo, hi int, /* inclusive bounds */\n) int { return min(max(v, lo), hi) }\n\n\
+                   func DivMod(a, b int) (q int /* quotient */, r int) { return a / b, a % b }\n";
+        let fns = exports("calc/calc.go", src);
+        assert_eq!(fns.len(), 2, "{fns:?}");
+        let clamp = &fns[0];
+        assert!(clamp.blocker.is_none(), "{:?}", clamp.blocker);
+        let params: Vec<(&str, &str)> = clamp
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str()))
+            .collect();
+        assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+        let divmod = &fns[1];
+        assert!(divmod.blocker.is_none(), "{:?}", divmod.blocker);
+        assert_eq!(divmod.params.len(), 2);
+        assert_eq!(divmod.native_return.as_deref(), Some("(int, int)"));
+        assert_eq!(divmod.returns, "[int, int]");
     }
 
     #[test]

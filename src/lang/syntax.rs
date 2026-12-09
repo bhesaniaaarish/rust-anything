@@ -40,6 +40,25 @@ pub fn named_children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     node.named_children(&mut cursor).collect()
 }
 
+/// The text of `node` with its direct `comment` children replaced by a space, so a parameter
+/// list copied into generated source cannot carry a `//` or `#` that swallows what follows.
+pub fn text_without_comments(node: Node, source: &str) -> String {
+    let full = text(node, source);
+    let start = node.start_byte();
+    let mut out = String::new();
+    let mut at = 0;
+    for c in named_children(node) {
+        if c.kind() != "comment" {
+            continue;
+        }
+        out.push_str(&full[at..c.start_byte() - start]);
+        out.push(' ');
+        at = c.end_byte() - start;
+    }
+    out.push_str(&full[at..]);
+    out
+}
+
 /// Lines of code: lines that are neither blank nor a comment. `analyze`, `map` and `gate`'s size
 /// check all count with it, so a unit's size means the same everywhere.
 pub fn loc(text: &str, lang: crate::lang::Lang) -> usize {

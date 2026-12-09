@@ -931,13 +931,17 @@ fn method_fn(
     let mut params = Vec::new();
     let mut signature = String::new();
     if let Some(list) = node.child_by_field_name("parameters") {
-        let list_text = text(list, source);
+        let list_text = syntax::text_without_comments(list, source);
         signature = list_text
+            .as_str()
             .strip_prefix('(')
             .and_then(|t| t.strip_suffix(')'))
-            .unwrap_or(list_text)
+            .unwrap_or(list_text.as_str())
             .to_string();
         for p in named_children(list) {
+            if p.kind() == "comment" {
+                continue;
+            }
             let pname = p.child_by_field_name("name").map_or_else(
                 || text(p, source).to_string(),
                 |n| text(n, source).to_string(),
@@ -1444,6 +1448,24 @@ group :test {
         assert_eq!(signature(slug), "text, sep = \"-\", max: nil");
         assert!(fns[1].blocker.is_some());
         assert_eq!(fns[2].params[1].ts_type, "int");
+    }
+
+    #[test]
+    fn comments_inside_the_parameter_list_are_not_parameters() {
+        let src = "module Calc\n  module_function\n\n  # @param v [Integer]\n  # @param lo [Integer]\n  # @param hi [Integer]\n  # @return [Integer]\n  \
+                   def clamp(v, # value to clamp\n            lo, hi)\n    [[v, lo].max, hi].min\n  end\nend\n";
+        let fns = exports("lib/calc.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let params: Vec<(&str, &str)> = fns[0]
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str()))
+            .collect();
+        assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+        // The signature is pasted into the wrapper: a `#` left in it would comment out the rest.
+        let prototype = fns[0].prototype.as_deref().unwrap();
+        assert!(!prototype.contains('#'), "{prototype}");
     }
 
     #[test]
