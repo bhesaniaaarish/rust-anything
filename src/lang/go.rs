@@ -346,6 +346,83 @@ fn direct_struct_fields(struct_type: Node<'_>) -> Vec<Node<'_>> {
         .unwrap_or_default()
 }
 
+/// Why a struct field cannot cross as JSON, in the form `uses the type `T`, <this>`: the encoder
+/// skips an unexported field and one tagged `json:"-"`, so its value would never reach the port.
+fn hidden_field_reason(field: &str, json_name: Option<&str>) -> Option<String> {
+    if field == "_" {
+        None // a blank field holds nothing code can read
+    } else if !field.starts_with(char::is_uppercase) {
+        Some(format!(
+            "whose field `{field}` JSON cannot carry (unexported)"
+        ))
+    } else if json_name == Some("-") {
+        Some(format!("whose field `{field}` is tagged `json:\"-\"`"))
+    } else {
+        None
+    }
+}
+
+/// Struct types of a file with a field JSON cannot carry: name to the reason a function using the
+/// type stays in Go. The first such field in source order is the one named.
+fn hidden_fields(root: Node, source: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for decl in named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "type_declaration")
+    {
+        for spec in named_children(decl)
+            .into_iter()
+            .filter(|n| n.kind() == "type_spec")
+        {
+            let (Some(name), Some(ty)) = (
+                spec.child_by_field_name("name"),
+                spec.child_by_field_name("type"),
+            ) else {
+                continue;
+            };
+            if ty.kind() != "struct_type" {
+                continue;
+            }
+            let name = text(name, source);
+            for n in direct_struct_fields(ty) {
+                let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
+                let json_name = tag
+                    .split("json:\"")
+                    .nth(1)
+                    .and_then(|r| r.split('"').next())
+                    .map(|r| r.split(',').next().unwrap_or(""));
+                let mut cursor = n.walk();
+                let names: Vec<&str> = n
+                    .children_by_field_name("name", &mut cursor)
+                    .map(|f| text(f, source))
+                    .collect();
+                if let Some(why) = names
+                    .into_iter()
+                    .find_map(|field| hidden_field_reason(field, json_name))
+                {
+                    out.insert(name.to_string(), format!("uses the type `{name}`, {why}"));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The reason for a named type that is not a struct of plain fields in this file.
+fn not_a_plain_struct(t: &str) -> String {
+    format!("uses the type `{t}`, which is not a struct of plain fields declared in this file")
+}
+
+/// `reason`, replaced by the reason naming the field when it is the generic refusal of one of the
+/// `hidden` struct types.
+fn name_hidden_field(reason: String, hidden: &HashMap<String, String>) -> String {
+    hidden
+        .iter()
+        .find(|(name, _)| reason == not_a_plain_struct(name))
+        .map_or(reason, |(_, why)| why.clone())
+}
+
 /// Exported struct types of a file: name to dialect object type, from their JSON field names.
 fn structs(root: Node, source: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -387,7 +464,11 @@ fn structs(root: Node, source: &str) -> HashMap<String, String> {
                     ok = false; // embedded field
                 }
                 for field in names {
-                    if !field.starts_with(char::is_uppercase) || json_name.as_deref() == Some("-") {
+                    if field == "_" {
+                        continue;
+                    }
+                    if hidden_field_reason(&field, json_name.as_deref()).is_some() {
+                        ok = false; // JSON would drop it, so the port would never see its value
                         continue;
                     }
                     match nested_go_to_ts(field_type, &HashMap::new()) {
@@ -510,9 +591,7 @@ fn nested_go_to_ts(t: &str, structs: &HashMap<String, String>) -> Result<String,
     // A named type that is not a struct of plain fields in this file (`type Color int`, a struct
     // in another file of the package, one with a pointer field) would be generated as arbitrary
     // JSON, and the recording would never reach the branches that depend on its values.
-    structs.get(t).cloned().ok_or_else(|| {
-        format!("uses the type `{t}`, which is not a struct of plain fields declared in this file")
-    })
+    structs.get(t).cloned().ok_or_else(|| not_a_plain_struct(t))
 }
 
 /// Exported top-level functions. Methods stay with their types: Go has no classes to bridge.
@@ -525,6 +604,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     };
     let root = tree.root_node();
     let structs = structs(root, source);
+    let hidden = hidden_fields(root, source);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -552,7 +632,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     .map_or("", |t| text(t, source))
                     .to_string();
                 let ts_type = go_to_ts(&go_type, &structs).unwrap_or_else(|reason| {
-                    blocker.get_or_insert(reason);
+                    blocker.get_or_insert(name_hidden_field(reason, &hidden));
                     "unknown".into()
                 });
                 let mut cursor = p.walk();
@@ -604,7 +684,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             match go_to_ts(r, &structs) {
                 Ok(t) => dialect.push(t),
                 Err(reason) => {
-                    blocker.get_or_insert(reason);
+                    blocker.get_or_insert(name_hidden_field(reason, &hidden));
                     dialect.push("unknown".into());
                 }
             }
@@ -697,7 +777,7 @@ pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
 }
 
 /// The exported fields of struct type `name`: (field, Go type, JSON key). `None` when the type
-/// is not a plain struct (embedded fields, or not found).
+/// is not a plain struct (embedded or hidden fields, or not found).
 pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, String, String)>> {
     for source in sources {
         let Some(tree) = syntax::parse(&language(), source) else {
@@ -740,7 +820,11 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                         ok = false;
                     }
                     for field in names {
-                        if !field.starts_with(char::is_uppercase) || json.as_deref() == Some("-") {
+                        if field == "_" {
+                            continue;
+                        }
+                        if hidden_field_reason(&field, json.as_deref()).is_some() {
+                            ok = false;
                             continue;
                         }
                         let key = json
@@ -1081,6 +1165,8 @@ mod tests {
 
     #[test]
     fn hidden_nested_struct_does_not_add_phantom_fields() {
+        // The `Extra` of the private nested struct must not show up as a field of `Point`. The
+        // private field itself cannot cross as JSON, so `Point` is no longer bridged at all.
         let source = String::from(
             r#"package x
 type Point struct {
@@ -1090,17 +1176,65 @@ type Point struct {
 func Echo(p Point) Point { return p }"#,
         );
         let exports = exports("x.go", &source);
-        assert_eq!(exports[0].params[0].ts_type, "{ x: int }");
-        assert_eq!(exports[0].returns, "{ x: int }");
-        assert_eq!(
-            struct_fields(&[source], "Point").unwrap(),
-            [("X".into(), "int".into(), "x".into())]
-        );
+        assert_eq!(exports[0].params[0].ts_type, "unknown");
+        assert_eq!(exports[0].returns, "unknown");
+        let reason = exports[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("field `hidden`"), "{reason}");
+        assert!(!reason.contains("Extra"), "{reason}");
+        assert_eq!(struct_fields(&[source], "Point"), None);
+    }
+
+    #[test]
+    fn a_struct_with_an_unexported_field_stays_in_go() {
+        let source = "package x\n\ntype Order struct {\n\tQty int\n\tPrice int\n\tdiscount int\n}\n\n\
+                      func New(qty, price, discount int) Order { return Order{qty, price, discount} }\n\
+                      func Total(o Order) int { return o.Qty*o.Price - o.discount }\n";
+        let tree = syntax::parse(&language(), source).unwrap();
+        assert!(!structs(tree.root_node(), source).contains_key("Order"));
+        let fns = exports("x.go", source);
+        let reason = "uses the type `Order`, whose field `discount` JSON cannot carry (unexported)";
+        assert_eq!(fns[0].blocker.as_deref(), Some(reason), "returns an Order");
+        assert_eq!(fns[1].blocker.as_deref(), Some(reason), "takes an Order");
+    }
+
+    #[test]
+    fn a_struct_with_a_blank_field_is_still_bridged() {
+        let source = "package x\n\ntype Point struct {\n\tX int\n\t_ struct{}\n}\n\n\
+                      func Move(p Point) Point { return Point{X: p.X + 1} }\n";
+        let fns = exports("x.go", source);
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        assert_eq!(fns[0].params[0].ts_type, "{ X: int }");
+        let fields = struct_fields(&[source.to_string()], "Point").unwrap();
+        assert_eq!(fields, [("X".into(), "int".into(), "X".into())]);
+    }
+
+    #[test]
+    fn a_struct_with_a_json_dash_field_stays_in_go() {
+        let source = "package x\n\ntype Order struct {\n\tQty int\n\tNote string `json:\"-\"`\n}\n\n\
+                      func Total(o Order) int { return o.Qty + len(o.Note) }\n\
+                      func Many(list []Order) int { return len(list) }\n";
+        let tree = syntax::parse(&language(), source).unwrap();
+        assert!(!structs(tree.root_node(), source).contains_key("Order"));
+        let fns = exports("x.go", source);
+        let reason = "uses the type `Order`, whose field `Note` is tagged `json:\"-\"`";
+        assert_eq!(fns[0].blocker.as_deref(), Some(reason));
+        assert_eq!(fns[1].blocker.as_deref(), Some(reason), "inside a slice");
+    }
+
+    #[test]
+    fn a_struct_of_exported_tagged_fields_is_still_bridged() {
+        let source = "package x\n\ntype Order struct {\n\tQty int `json:\"qty\"`\n\
+                      \tNote string `json:\"note,omitempty\"`\n}\n\n\
+                      func Total(o Order) Order { return o }\n";
+        let fns = exports("x.go", source);
+        assert_eq!(fns[0].blocker, None);
+        assert_eq!(fns[0].params[0].ts_type, "{ qty: int; note: string }");
+        assert_eq!(fns[0].returns, "{ qty: int; note: string }");
     }
 
     #[test]
     fn finds_exports() {
-        let src = "package x\n\ntype Point struct {\n\tX int `json:\"x\"`\n\tY float64\n\tz int\n}\n\n\
+        let src = "package x\n\ntype Point struct {\n\tX int `json:\"x\"`\n\tY float64\n}\n\n\
                    func Add(a, b int) int { return a + b }\n\
                    func Div(a float64, b float64) (float64, error) { return a / b, nil }\n\
                    func Many(xs ...string) []string { return xs }\n\
