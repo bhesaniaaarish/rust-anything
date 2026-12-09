@@ -2950,11 +2950,12 @@ fn run() -> Result<ExitCode> {
                 say!(
                     "Import it in place of the original. RUST_ANYTHING_MODE=old|shadow|new switches at runtime."
                 );
-                say!(
-                    "{}=<file> appends each mismatching call to <file>; `rust-anything fuzz {} --journal <file> --keep` turns the ones that reproduce into cases.",
-                    shadow::JOURNAL_ENV,
-                    rust_anything::app::cli_path(&crate_dir)
-                );
+                for line in shadow::journal_advice(
+                    &outcome.exports,
+                    &rust_anything::app::cli_path(&crate_dir),
+                ) {
+                    say!("{line}");
+                }
             }
         }
         Cmd::Package {
