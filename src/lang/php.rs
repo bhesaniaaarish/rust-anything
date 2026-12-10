@@ -1526,6 +1526,25 @@ eval('1;');
     }
 
     #[test]
+    fn a_comment_inside_a_parameter_is_left_out_of_the_prototype() {
+        // tree-sitter-php puts a comment between the type and the name inside the parameter
+        // node, below the list, where a filter over the list's own children does not see it.
+        let src = "<?php\nfunction clamp(int /* value */ $v, int // low\n $lo): int { return max($v, $lo); }\n";
+        let fns = exports("src/clamp.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let prototype = fns[0].prototype.as_deref().unwrap();
+        assert!(
+            !prototype.contains("//") && !prototype.contains("/*"),
+            "{prototype}"
+        );
+        assert!(
+            prototype.contains("$v") && prototype.contains("$lo"),
+            "{prototype}"
+        );
+    }
+
+    #[test]
     fn maps_php_types() {
         assert_eq!(php_to_ts("?int"), "int | undefined");
         assert_eq!(php_to_ts("string|null"), "string | undefined");

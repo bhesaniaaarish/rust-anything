@@ -40,17 +40,28 @@ pub fn named_children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     node.named_children(&mut cursor).collect()
 }
 
-/// The text of `node` with its direct `comment` children replaced by a space, so a parameter
-/// list copied into generated source cannot carry a `//` or `#` that swallows what follows.
+/// The text of `node` with every `comment` inside it replaced by a space, so a parameter list
+/// copied into generated source cannot carry a `//` or `#` that swallows what follows. A comment
+/// can sit deeper than the list itself (`int /* note */ $v` puts it inside the parameter), so
+/// the whole subtree is searched, not only the direct children.
 pub fn text_without_comments(node: Node, source: &str) -> String {
+    fn comments<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+        let mut cursor = node.walk();
+        for c in node.children(&mut cursor) {
+            if c.kind() == "comment" {
+                out.push(c);
+            } else {
+                comments(c, out);
+            }
+        }
+    }
     let full = text(node, source);
     let start = node.start_byte();
+    let mut found = Vec::new();
+    comments(node, &mut found);
     let mut out = String::new();
     let mut at = 0;
-    for c in named_children(node) {
-        if c.kind() != "comment" {
-            continue;
-        }
+    for c in found {
         out.push_str(&full[at..c.start_byte() - start]);
         out.push(' ');
         at = c.end_byte() - start;
