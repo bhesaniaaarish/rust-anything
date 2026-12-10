@@ -525,9 +525,10 @@ checks for each of these.
   {"max_times_original": 1.5, "max_ms": 0.05}}}`. `gate` compares it with the last `bench` of the
   same port version, which `bench` saves in `.rust-anything/last-bench.json`; gate never runs
   `bench` itself, and without a current run it says the budgets were not checked. A class is
-  checked against its `class <Name>` bench row (TS/JS and Python benches time classes; in other
-  languages a class budget reads as not checked). A misspelled field, or a budget for a function
-  or class the unit does not port, fails the check.
+  checked against its `class <Name>` bench row, which TS/JS and Python benches write, and a class
+  `bench` did not time reads as not checked. Only TS/JS and Python units have classes: in another
+  language a class budget fails, as a misspelled field or a budget for a function the unit does
+  not port does.
 - **`stdlib copies`**: a hand-written copy of a routine the original takes from its standard
   library usually differs on the routine's edge cases (Ruby's `File.extname("..png")` is empty).
   When the original calls one (file extension or basename, path joining, whitespace trimming,

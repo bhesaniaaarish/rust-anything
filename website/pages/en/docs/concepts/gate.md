@@ -49,7 +49,7 @@ rust-anything gate <crate> --history          # the counts of the last runs, wit
 { "budgets": { "slugify": { "max_times_original": 1.5, "max_ms": 0.05 }, "*": { "max_times_original": 2 } } }
 ```
 
-`max_times_original` is the port's time over the original's and `max_ms` the port's time per call in milliseconds, both with the bridge included. `bench` saves its rows in `.rust-anything/last-bench.json`, and `gate` checks the budgets against them when they were timed on the same port version. Gate never runs `bench` itself: without a current run it says the budgets were not checked. A class is checked against its `class <Name>` row; TS/JS and Python benches time classes, and in other languages a class budget reads as not checked. A misspelled field or a budget for a function or class the unit does not port fails the check.
+`max_times_original` is the port's time over the original's and `max_ms` the port's time per call in milliseconds, both with the bridge included. `bench` saves its rows in `.rust-anything/last-bench.json`, and `gate` checks the budgets against them when they were timed on the same port version. Gate never runs `bench` itself: without a current run it says the budgets were not checked. A class is checked against its `class <Name>` row, which TS/JS and Python benches write; a class `bench` did not time reads as not checked. Only TS/JS and Python units have classes: in another language a class budget fails, as a misspelled field or a budget for a function the unit does not port does.
 
 ## Standard-library copies
 
