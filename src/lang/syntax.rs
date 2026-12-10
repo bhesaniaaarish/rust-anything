@@ -45,20 +45,16 @@ pub fn named_children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
 /// can sit deeper than the list itself (`int /* note */ $v` puts it inside the parameter), so
 /// the whole subtree is searched, not only the direct children.
 pub fn text_without_comments(node: Node, source: &str) -> String {
-    fn comments<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
-        let mut cursor = node.walk();
-        for c in node.children(&mut cursor) {
-            if c.kind() == "comment" {
-                out.push(c);
-            } else {
-                comments(c, out);
-            }
-        }
-    }
     let full = text(node, source);
     let start = node.start_byte();
+    // `walk` is iterative, so a deeply nested default value cannot overflow the stack; it visits
+    // in document order, and a comment has no children to visit.
     let mut found = Vec::new();
-    comments(node, &mut found);
+    walk(node, |c| {
+        if c.kind() == "comment" {
+            found.push(c);
+        }
+    });
     let mut out = String::new();
     let mut at = 0;
     for c in found {
