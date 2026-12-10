@@ -4297,7 +4297,12 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
     assert!(shout.port_allocations.unwrap() >= 20_000.0, "{report:#?}");
     assert!(row("double").port_ns.is_some(), "{report:#?}");
     assert!(shout.speedup < 0.9, "{report:#?}");
-    let verdict = harness::verdict(&report.rows, rust_anything::lang::Lang::Ts, &dir);
+    // Diagnose `shout` alone: `double` can legitimately be crossing-limited.
+    let verdict = harness::verdict(
+        std::slice::from_ref(shout),
+        rust_anything::lang::Lang::Ts,
+        &dir,
+    );
     assert!(
         verdict
             .advice
