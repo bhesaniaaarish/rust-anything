@@ -2147,12 +2147,17 @@ fn class(path: &str, node: Node, source: &str, decorators: &[String]) -> Option<
 /// `None` among the values is skipped (the type already says `undefined`); any other value that
 /// is not an integer gives `None`.
 pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
-    let hint = hint.trim();
+    let hint = hint.trim().trim_matches(['"', '\'']).trim();
     let hint = hint.strip_prefix("typing.").unwrap_or(hint);
+    let members = split_top(hint, '|');
+    if members.len() > 1 {
+        return union_ints(&members);
+    }
     let i = hint.find('[')?;
     let args = split_top(hint[i + 1..].strip_suffix(']')?, ',');
     match hint[..i].trim() {
-        "Annotated" => literal_ints(args.first()?),
+        "Annotated" | "Optional" => literal_ints(args.first()?),
+        "Union" => union_ints(&args),
         "Literal" => {
             let ints = args
                 .iter()
@@ -2164,6 +2169,14 @@ pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
         }
         _ => None,
     }
+}
+
+fn union_ints(members: &[String]) -> Option<Vec<i64>> {
+    let mut ints = Vec::new();
+    for m in members.iter().map(|m| m.trim()).filter(|m| *m != "None") {
+        ints.extend(literal_ints(m)?);
+    }
+    (!ints.is_empty()).then_some(ints)
 }
 
 /// The `native_type` of a parameter with this hint: the integer values of a `Literal`, written
@@ -2335,6 +2348,17 @@ mod tests {
         assert_eq!(literal_ints("Literal[1, 'a']"), None);
         assert_eq!(literal_ints("Literal[True]"), None);
         assert_eq!(literal_ints("int"), None);
+        assert_eq!(literal_ints("\"Literal[10, 20]\""), Some(vec![10, 20]));
+        assert_eq!(
+            literal_ints("Optional[Literal[10, 20]]"),
+            Some(vec![10, 20])
+        );
+        assert_eq!(literal_ints("Literal[10, 20] | None"), Some(vec![10, 20]));
+        assert_eq!(
+            literal_ints("typing.Union[Literal[1], Literal[2], None]"),
+            Some(vec![1, 2])
+        );
+        assert_eq!(literal_ints("Literal[1] | int"), None);
     }
 
     #[test]
