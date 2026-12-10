@@ -163,15 +163,26 @@ fn string_cause(expected: &str, actual: &str) -> Option<&'static str> {
     differs_outside_ascii.then_some("unicode")
 }
 
+/// A number written as a wire marker: `{"$float": "21.0"}`, `{"$int": "..."}` past 2^53, and
+/// `{"$num": "NaN"}` for NaN, the infinities and -0, which JSON cannot hold. A `$num` is a float.
 fn number_marker(value: &Value) -> Option<(&'static str, f64)> {
     let map = value.as_object().filter(|m| m.len() == 1)?;
     let (key, text) = map.iter().next()?;
     let kind = match key.as_str() {
-        "$float" => "float",
+        "$float" | "$num" => "float",
         "$int" => "int",
         _ => return None,
     };
     Some((kind, text.as_str()?.parse().ok()?))
+}
+
+/// `{"$num": ...}`: NaN, an infinity or -0. Against another number it differs in value, never by
+/// int against float or by rounding, since its integer twin does not exist (`-0` and `0` are equal
+/// as numbers but are not the same value).
+fn non_finite_or_negative_zero(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|m| m.len() == 1 && m.contains_key("$num"))
 }
 
 fn number_of(value: &Value) -> Option<(&'static str, f64)> {
@@ -202,6 +213,9 @@ fn float_rounding(x: f64, y: f64) -> Option<&'static str> {
 /// an integer against the same float, a number against its text, or null against undefined.
 fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
     if number_marker(expected).is_some() || number_marker(actual).is_some() {
+        if non_finite_or_negative_zero(expected) || non_finite_or_negative_zero(actual) {
+            return None;
+        }
         let ((expected_kind, x), (actual_kind, y)) = (number_of(expected)?, number_of(actual)?);
         if x == y {
             return (expected_kind != actual_kind).then_some("int vs float");
@@ -390,7 +404,9 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
         && let (Some((expected_kind, _)), Some((actual_kind, _))) =
             (number_of(expected), number_of(actual))
     {
-        let same_kind = expected_kind == actual_kind;
+        let same_kind = expected_kind == actual_kind
+            || non_finite_or_negative_zero(expected)
+            || non_finite_or_negative_zero(actual);
         return Some(At {
             expected_type: Some(expected_kind.into()),
             actual_type: Some(actual_kind.into()),
@@ -1650,6 +1666,38 @@ mod tests {
         assert_eq!(message.label(), "throw $ (value, error message)");
     }
 
+    #[test]
+    fn nan_infinity_and_negative_zero_are_numbers_not_objects() {
+        // `{"$num": ...}` is how a recording holds NaN, the infinities and -0. It used to be read
+        // as an object: "expected object, got float", or a walk into the marker (`$.$num`).
+        let infinity_vs_float = locate_value(
+            &json!({ "ok": { "$num": "Infinity" } }),
+            &json!({ "ok": { "$float": "1.0" } }),
+        );
+        assert_eq!(infinity_vs_float.label(), "return $ (value)");
+        assert_eq!(infinity_vs_float.expected_type.as_deref(), Some("float"));
+        assert_eq!(infinity_vs_float.actual_type.as_deref(), Some("float"));
+        let nan_vs_int = locate_value(&json!({ "ok": { "$num": "NaN" } }), &json!({ "ok": 5 }));
+        assert_eq!(nan_vs_int.label(), "return $ (value)");
+        assert_eq!(nan_vs_int.expected_type.as_deref(), Some("float"));
+        assert_eq!(nan_vs_int.actual_type.as_deref(), Some("int"));
+        let both_markers = locate_value(
+            &json!({ "ok": { "$num": "Infinity" } }),
+            &json!({ "ok": { "$num": "-Infinity" } }),
+        );
+        assert_eq!(both_markers.label(), "return $ (value)");
+        // -0 and 0 compare equal as numbers, but the original returned -0: no int-vs-float cause.
+        let negative_zero = locate_value(&json!({ "ok": { "$num": "-0" } }), &json!({ "ok": 0 }));
+        assert_eq!(negative_zero.label(), "return $ (value)");
+        assert_eq!(cause(json!({ "$num": "-0" }), json!(0)), None);
+        let nan_vs_object = locate_value(
+            &json!({ "ok": { "$num": "NaN" } }),
+            &json!({ "ok": { "x": 1 } }),
+        );
+        assert_eq!(nan_vs_object.label(), "return $ (type)");
+        assert_eq!(nan_vs_object.expected_type.as_deref(), Some("float"));
+        assert_eq!(nan_vs_object.actual_type.as_deref(), Some("object"));
+    }
     #[test]
     fn groups_split_by_cause_and_keep_the_old_id_without_one() {
         let m = |args: Value, e: Value, a: Value| json!({ "fn": "f", "args": args, "expected": { "ok": e }, "actual": { "ok": a } });
