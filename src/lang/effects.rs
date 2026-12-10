@@ -265,16 +265,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.UserConfigDir(",
             "os.UserCacheDir(",
             "os.Executable(",
-            // The six identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
-            // `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`. Each reads which process is
-            // running rather than what it was given, so the recording holds this machine's ids
-            // (on Windows it returns -1, which is no more the caller's).
+            // The seven identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
+            // `Getppid`, `Getuid`, `Geteuid`, `Getgid`, `Getegid` and `Getgroups`. Each reads
+            // which process is running rather than what it was given, so the recording holds this
+            // machine's ids (on Windows it returns -1 or an error, which is no more the caller's).
             "os.Getpid(",
             "os.Getppid(",
             "os.Getuid(",
             "os.Geteuid(",
             "os.Getgid(",
             "os.Getegid(",
+            "os.Getgroups(",
             "user.Current(",
             "user.LookupId(",
             "runtime.NumCPU(",
@@ -331,11 +332,13 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "posix_getuid(",
             "posix_geteuid(",
             // The identity of the running process, the whole set `posix_get*` reports on it:
-            // `posix_getpid`, `posix_getppid`, `posix_getuid`, `posix_geteuid`, `posix_getgid` and
-            // `posix_getegid`. Each reads which process is running rather than what it was given,
-            // so the recording holds this machine's ids, as Go's `os.Get*` set does above.
+            // `posix_getpid`, `posix_getppid`, `posix_getuid`, `posix_geteuid`, `posix_getgid`,
+            // `posix_getegid` and `posix_getgroups`. Each reads which process is running rather
+            // than what it was given, so the recording holds this machine's ids, as Go's `os.Get*`
+            // set does above.
             "posix_getegid(",
             "posix_getgid(",
+            "posix_getgroups(",
             "posix_getlogin(",
             "posix_uname(",
             "getmygid(",
@@ -421,6 +424,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "geteuid(",
             "getgid(",
             "getegid(",
+            "getgroups(",
             "uname(",
         ],
     }
@@ -3738,6 +3742,46 @@ function f(): string {
                 let code = format!("function f($x) {{ return {longer}() . $x; }}");
                 assert_eq!(reason(Lang::Php, &["x"], &code), None, "{longer}");
             }
+        }
+    }
+
+    /// The supplementary group ids are the process's identity as much as its uid and gid: Go's
+    /// `os.Getgroups`, PHP's `posix_getgroups` and C's `getgroups` read which process is running,
+    /// as Node's `process.getgroups`, Python's `os.getgroups` and Ruby's `Process.groups` do.
+    #[test]
+    fn a_function_that_reads_the_process_groups_is_not_portable() {
+        let cases = [
+            (
+                Lang::Go,
+                "func F(x int) int { g, _ := os.Getgroups(); return len(g) + x }",
+            ),
+            (
+                Lang::Php,
+                "function f($x) { return count(posix_getgroups()) + $x; }",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    gid_t g[64];\n    return getgroups(64, g) + x;\n}",
+            ),
+        ];
+        for (lang, code) in cases {
+            let why = reason(lang, &["x"], code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|why| why.contains("environment")),
+                "{lang:?}: {why:?}"
+            );
+        }
+        // A name of the code's own that only ends or starts the same is not the process's.
+        for (lang, code) in [
+            (Lang::Go, "func F(x int) int { return cfg.Getgroups() + x }"),
+            (
+                Lang::Php,
+                "function f($x) { return my_posix_getgroups() + $x; }",
+            ),
+            (Lang::C, "int f(int x) {\n    return my_getgroups(x);\n}"),
+        ] {
+            assert_eq!(reason(lang, &["x"], code), None, "{lang:?}: {code}");
         }
     }
 
