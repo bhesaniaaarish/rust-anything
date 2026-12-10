@@ -43,13 +43,13 @@ rust-anything gate <crate> --history          # the counts of the last runs, wit
 
 ## Budgets
 
-`gate-settings.json` in the crate sets how slow the port may be, per function or for every function (`*`):
+`gate-settings.json` in the crate sets how slow the port may be. Each budget names a function or class, and `*` covers functions and classes without a named budget:
 
 ```json
 { "budgets": { "slugify": { "max_times_original": 1.5, "max_ms": 0.05 }, "*": { "max_times_original": 2 } } }
 ```
 
-`max_times_original` is the port's time over the original's and `max_ms` the port's time per call in milliseconds, both with the bridge included. `bench` saves its rows in `.rust-anything/last-bench.json`, and `gate` checks the budgets against them when they were timed on the same port version. Gate never runs `bench` itself: without a current run it says the budgets were not checked. A misspelled field or a budget for a function the unit does not port fails the check.
+Class budgets use the class name. Gate reports a class budget as untimed if the saved bench has no row for that class. `max_times_original` is the port's time over the original's and `max_ms` the port's time per call in milliseconds, both with the bridge included. `bench` saves its rows in `.rust-anything/last-bench.json`, and `gate` checks the budgets against them when they were timed on the same port version. Gate never runs `bench` itself: without a current run it says the budgets were not checked. A misspelled field or a budget for a function or class the unit does not port fails the check.
 
 ## Standard-library copies
 

@@ -166,9 +166,33 @@ struct Approval {
     at: String,
 }
 
+/// `path` read as text, `None` when there is no such file.
+///
+/// A file that is there but cannot be read is an error naming it, not an empty file: a spec file
+/// saved as UTF-16 (PowerShell's `>` on Windows), or one whose mode a restore dropped, is not a
+/// file the user removed, and reading it as empty makes the command that reads it act on a
+/// decision the user never made. `known-failures.txt` and `known-diffs.jsonl` are read the same way.
+fn read_optional_text(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => bail!(
+            "{} is not UTF-8 (UTF-16 from PowerShell?): save it as UTF-8",
+            path.display()
+        ),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// The approvals the user made, none when they approved nothing yet.
+///
+/// A `spec/approved.json` that cannot be read is an error, not "no approvals": reading it as none
+/// made `spec check` say no case was approved (and named `spec approve` as the next step, which
+/// approves them again from scratch), and made `spec approve --case <one>` write the file without
+/// every other approval it could not see — the one record of what the user decided.
 fn load_approvals(dir: &Path) -> Result<Approvals> {
     let path = dir.join(APPROVED);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(text) = read_optional_text(&path)? else {
         return Ok(Approvals::default());
     };
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
@@ -381,25 +405,11 @@ pub struct CheckOutcome {
     pub next: Option<String>,
 }
 
-pub fn open_questions(dir: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(dir.join(SPEC)).unwrap_or_default();
-    questions_in(&text)
-}
-
 /// The open questions `spec check` counts: none when `SPEC.md` is missing, and an error naming it
 /// when it cannot be read, as `known-diffs.jsonl` is read.
 fn read_open_questions(dir: &Path) -> Result<Vec<String>> {
     let path = dir.join(SPEC);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => bail!(
-            "{} is not UTF-8 (UTF-16 from PowerShell?): save it as UTF-8",
-            path.display()
-        ),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-    };
-    Ok(questions_in(&text))
+    Ok(read_optional_text(&path)?.map_or_else(Vec::new, |text| questions_in(&text)))
 }
 
 fn questions_in(text: &str) -> Vec<String> {
@@ -1160,5 +1170,39 @@ fn real() {
         std::fs::remove_dir_all(&root).unwrap();
         assert!(!check.passed, "{check:?}");
         assert_eq!(check.detail, "todo! or unimplemented! at src/main.rs:10");
+    }
+
+    /// A `spec/approved.json` that is there but cannot be read is not "no approvals yet": reading
+    /// it as none made `spec check` say no case was approved, and made `spec approve --case
+    /// <one>` write the file with every other approval gone. The bytes are what the user decided,
+    /// so a run that cannot read them must say so and leave them alone.
+    #[test]
+    fn an_approved_file_that_cannot_be_read_is_an_error_that_leaves_it_alone() {
+        let root = crate::app::temp_dir("spec-unreadable-approvals").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        approve(&app, &[]).unwrap();
+        let path = app.join(APPROVED);
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Not UTF-8, as a file written by PowerShell's `>` on Windows: `read_to_string` fails with
+        // `InvalidData`, which is not the file being absent.
+        let mut misencoded = vec![0xff, 0xfe];
+        misencoded.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, &misencoded).unwrap();
+        let loaded = load_approvals(&app);
+        let approved_one = approve(&app, &["hello".to_string()]);
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let load_err = loaded.err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(load_err.contains("UTF-8"), "{load_err}");
+        let approve_err = approved_one
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        assert!(approve_err.contains("UTF-8"), "{approve_err}");
+        assert_eq!(
+            after, misencoded,
+            "approve wrote over the approvals it could not read"
+        );
     }
 }

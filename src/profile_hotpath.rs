@@ -1048,9 +1048,9 @@ fn rows(hotpath: &Value, crate_ident: &str) -> Vec<Row> {
 
 pub fn markdown(r: &Report) -> String {
     let mut out = format!(
-        "# hotpath profile: `{}`\n\n{} recorded cases replayed in Rust, without the bridge ({}).\n\n",
+        "# hotpath profile: `{}`\n\n{} replayed in Rust, without the bridge ({}).\n\n",
         r.crate_dir.display(),
-        r.replay.replayed,
+        crate::report::count(r.replay.replayed, "recorded case"),
         r.elapsed
     );
     if r.functions.is_empty() {
@@ -1288,5 +1288,37 @@ mod tests {
         );
         assert_eq!(doc["profile"]["release"]["lto"].as_bool(), Some(true));
         assert_eq!(doc["bin"][0]["name"].as_str(), Some(package.as_str()));
+    }
+
+    /// A replay of one case read "1 recorded cases replayed"; `report::count` words the noun.
+    #[test]
+    fn one_replayed_case_reads_singular() {
+        let mut r = Report {
+            schema: SCHEMA,
+            crate_dir: PathBuf::from("/x/app"),
+            elapsed: "1.00 ms".into(),
+            replay: Replay::default(),
+            not_replayed: Vec::new(),
+            unmeasured: Vec::new(),
+            functions: Vec::new(),
+        };
+        r.replay.replayed = 1;
+        let md = markdown(&r);
+        assert!(
+            md.starts_with(
+                "# hotpath profile: `/x/app`\n\n1 recorded case replayed in Rust, without the \
+                 bridge (1.00 ms).\n\n"
+            ),
+            "{md}"
+        );
+        r.replay.replayed = 55;
+        let md = markdown(&r);
+        assert!(
+            md.starts_with(
+                "# hotpath profile: `/x/app`\n\n55 recorded cases replayed in Rust, without the \
+                 bridge (1.00 ms).\n\n"
+            ),
+            "{md}"
+        );
     }
 }

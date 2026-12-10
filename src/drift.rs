@@ -217,6 +217,17 @@ fn diffs(out: &mut String, drifted: &[Drifted], replay: &ReplayOutcome) {
     }
 }
 
+/// `passed/total case(s) matches`: the noun comes from `report::count`, so a recording of one
+/// case reads "1/1 case matches" instead of "1/1 cases match", and only the verb is left to
+/// agree with it, as `card`'s accepted note does.
+fn matched(passed: usize, total: usize) -> String {
+    format!(
+        "{passed}/{} {}",
+        crate::report::count(total, "case"),
+        if total == 1 { "matches" } else { "match" }
+    )
+}
+
 fn report(
     outcome: &DriftOutcome,
     original: &ReplayOutcome,
@@ -224,17 +235,13 @@ fn report(
     repo: &str,
 ) -> String {
     let mut out = String::from("# App drift\n\n");
-    out += &format!(
-        "Original: {}/{} cases match\n\n",
-        original.passed, original.total
-    );
+    out += &format!("Original: {}\n\n", matched(original.passed, original.total));
     match port {
         Some(p) => {
             out += &format!(
-                "Build: `{}`: {}/{} cases match\n\n",
+                "Build: `{}`: {}\n\n",
                 quoted(&p.build),
-                p.passed,
-                p.total
+                matched(p.passed, p.total)
             )
         }
         None => {
@@ -351,6 +358,31 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("## "), "{text}");
+    }
+
+    /// A recording of one case read "1/1 cases match", in both lines.
+    #[test]
+    fn one_recorded_case_reads_singular() {
+        let one = ReplayOutcome {
+            build: vec!["node".into(), "cli.js".into()],
+            passed: 1,
+            total: 1,
+            skipped: 0,
+            failures: Vec::new(),
+            fallback: None,
+            report: PathBuf::new(),
+            groups: Vec::new(),
+        };
+        let text = report(&outcome(vec![], vec![], vec![]), &one, Some(&one), "cli");
+        assert!(
+            text.starts_with("# App drift\n\nOriginal: 1/1 case matches\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nBuild: `node cli.js`: 1/1 case matches\n"),
+            "{text}"
+        );
+        assert!(!text.contains("1/1 cases"), "{text}");
     }
 
     #[test]

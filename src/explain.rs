@@ -1,7 +1,6 @@
 //! `explain <topic>`: answers from the docs, sized for an agent's context. `brief <crate>`: one
 //! screen about a bridged unit, read instead of its source.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,6 @@ use anyhow::{Result, bail};
 use clap::{Subcommand, ValueEnum};
 use rust_anything::bridge::Manifest;
 use rust_anything::lang::Lang;
-use serde_json::Value;
 
 const INPUTS: &str = include_str!("../docs/inputs.md");
 const STATUS: &str = include_str!("../docs/STATUS.md");
@@ -419,58 +417,36 @@ fn port_signature(port: &str, name: &str) -> Option<String> {
 /// The recording: cases and throws per function, whether it is stale, and the last diff.
 fn recording(crate_dir: &Path, m: &Manifest) -> String {
     let mut out = String::new();
-    let Ok(text) = std::fs::read_to_string(crate_dir.join(rust_anything::harness::CASES)) else {
+    let cases = crate_dir.join(rust_anything::harness::CASES);
+    if !cases.is_file() {
         out.push_str(
             "recording: none (rust-anything record <crate>; explain inputs says what it draws)\n",
         );
         return out;
-    };
-    #[derive(Default)]
-    struct Counts {
-        cases: usize,
-        throws: usize,
-        kinds: BTreeMap<String, usize>,
     }
-    let mut by_fn: BTreeMap<String, Counts> = BTreeMap::new();
-    let mut total = 0;
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(case) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        total += 1;
-        let name = case["fn"]
-            .as_str()
-            .map(str::to_string)
-            .or_else(|| case["class"].as_str().map(|c| format!("class {c}")))
-            .unwrap_or_else(|| "?".into());
-        let counts = by_fn.entry(name).or_default();
-        counts.cases += 1;
-        if case.get("error").is_some() {
-            counts.throws += 1;
-            let kind = case["error_type"].as_str().unwrap_or("error").to_string();
-            *counts.kinds.entry(kind).or_default() += 1;
-        }
-    }
-    let _ = writeln!(out, "recording: {total} cases");
-    for (name, counts) in &by_fn {
-        let _ = write!(out, "  {name}: {} cases", counts.cases);
-        if counts.throws > 0 {
-            let mut kinds: Vec<(&String, &usize)> = counts.kinds.iter().collect();
-            kinds.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-            let kinds: Vec<String> = kinds
-                .iter()
-                .take(3)
-                .map(|(kind, n)| format!("{kind} {n}"))
-                .collect();
-            let _ = write!(
+    // The lines `cases` prints, from its reader and its summary: a case that threw is one with
+    // `error`, with `panic`, or with an error in a call of a class, and a line that is not a case
+    // is refused with its number instead of leaving it out of the count.
+    let recorded = match rust_anything::cases::read(crate_dir) {
+        Ok(recorded) => recorded,
+        Err(e) => {
+            let _ = writeln!(
                 out,
-                ", {} throw ({}%: {})",
-                counts.throws,
-                counts.throws * 100 / counts.cases,
-                kinds.join(", ")
+                "recording: {} could not be read: {}",
+                cases.display(),
+                e.root_cause()
             );
+            return out;
         }
-        out.push('\n');
+    };
+    let _ = writeln!(
+        out,
+        "recording: {} case{}",
+        recorded.len(),
+        if recorded.len() == 1 { "" } else { "s" }
+    );
+    for line in rust_anything::cases::summary_lines(&rust_anything::cases::summaries(&recorded)) {
+        let _ = writeln!(out, "{line}");
     }
     let recorded_from = crate_dir.join(rust_anything::recording::RECORDED_FROM);
     let state = if let Some(why) = rust_anything::recording::cases_tampered(crate_dir) {
@@ -582,9 +558,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn brief_names_exports_kept_functions_and_the_recording() {
-        let dir = std::env::temp_dir().join(format!("ra-brief-{}", std::process::id()));
+    /// A repository with one unit, bridged: the folder to remove and the crate it made.
+    fn bridged(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ra-brief-{tag}-{}", std::process::id()));
         let root = dir.join("repo");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -609,6 +585,12 @@ mod tests {
             allocator: Default::default(),
         })
         .unwrap();
+        (dir, crate_dir)
+    }
+
+    #[test]
+    fn brief_names_exports_kept_functions_and_the_recording() {
+        let (dir, crate_dir) = bridged("names");
         let before = brief(&crate_dir).unwrap();
         assert!(before.contains("shoutLoud(s: string, times?: number): string   src/text.ts:1"));
         assert!(before.contains("port: pub fn shout_loud("), "{before}");
@@ -624,7 +606,9 @@ mod tests {
         .unwrap();
         let after = brief(&crate_dir).unwrap();
         assert!(
-            after.contains("recording: 2 cases\n  shoutLoud: 2 cases, 1 throw (50%: TypeError 1)"),
+            after.contains(
+                "recording: 2 cases\n  shoutLoud: 2 cases, 1 threw (50%)\n    1 x TypeError: empty\n"
+            ),
             "{after}"
         );
         assert!(
@@ -632,5 +616,23 @@ mod tests {
             "{after}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_case_that_panicked_is_counted_as_a_throw() {
+        let (dir, crate_dir) = bridged("panic");
+        std::fs::write(
+            crate_dir.join("cases.jsonl"),
+            "{\"fn\":\"shoutLoud\",\"args\":[\"a\"],\"ok\":\"A\"}\n{\"fn\":\"shoutLoud\",\"args\":[\"\"],\"panic\":\"empty\"}\n",
+        )
+        .unwrap();
+        let text = brief(&crate_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            text.contains(
+                "recording: 2 cases\n  shoutLoud: 2 cases, 1 threw (50%)\n    1 x empty\n"
+            ),
+            "{text}"
+        );
     }
 }
