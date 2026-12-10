@@ -50,7 +50,7 @@ rust-anything shadow <crate> --sample 0.05 --until 2026-12-31 --side-effects sen
 
 ## From a mismatch to a recorded case
 
-Set `RUST_ANYTHING_SHADOW_JOURNAL=<file>` where the app runs, and the shadow appends each mismatching function call to that file in `record --inputs` format. A mismatch in a class method or constructor is printed, not journaled. The journal holds real inputs: keep it where such data may be kept. Then:
+Set `RUST_ANYTHING_SHADOW_JOURNAL=<file>` where the app runs, and the shadow appends each mismatching function call to that file in `record --inputs` format. A mismatch in a class method or constructor is printed, not journaled. The default reporter prints only the first ten mismatches, so past the tenth a class mismatch is not printed either; the limit leaves the journal alone, which still takes function mismatches past the tenth. Replace the reporter with `onMismatch` in TS/JS or `on_mismatch` in Python to see every mismatch. The journal holds real inputs: keep it where such data may be kept. Then:
 
 ```sh
 rust-anything fuzz <crate> --journal <file> --keep

@@ -372,7 +372,10 @@ rust-anything fuzz rust/slug-rs --journal /var/tmp/slug-mismatches.jsonl --keep
   for them and the port is never called, so nothing happens twice.
 - With `RUST_ANYTHING_SHADOW_JOURNAL` set, each mismatching function call is appended to that file
   in `record --inputs` format. A mismatch in a class method or constructor is printed, not
-  journaled. It holds real inputs: keep it where such data may be kept.
+  journaled. The default reporter prints only the first ten mismatches, so past the tenth a class
+  mismatch is not printed either; the limit leaves the journal alone, which still takes function
+  mismatches past the tenth. Replace the reporter with `onMismatch` in TS/JS or `on_mismatch` in
+  Python to see every mismatch. It holds real inputs: keep it where such data may be kept.
 - `fuzz --journal` replays those calls: each runs twice through the original and is compared only
   when both answers agree, and `--keep` appends the ones the port still gets wrong to
   `cases.jsonl`, each with the journal file and line in its `from`.
