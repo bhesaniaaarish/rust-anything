@@ -1,4 +1,4 @@
-//! `gate-settings.json` in a crate: per-function performance budgets, checked against the last
+//! `gate-settings.json` in a crate: function and class performance budgets checked against the last
 //! `bench` of the same port version, whether hand-written copies of standard-library routines
 //! (`stdlib_copies`) fail `gate`, and whether an Anneal result (`anneal`) can fail it.
 //!
@@ -21,13 +21,13 @@ use crate::state::Stamp;
 pub const FILE: &str = "gate-settings.json";
 /// The rows the last `bench` printed, stamped with the port version it timed.
 pub const LAST_BENCH: &str = ".rust-anything/last-bench.json";
-/// The budget key that applies to every function without one of its own.
+/// The budget key that covers every function or class without its own budget.
 pub const EVERY: &str = "*";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Per function (or `*` for every function): how slow the port may be.
+    /// How slow each function or class may be, with `*` covering exports without their own budget.
     #[serde(default)]
     pub budgets: BTreeMap<String, Budget>,
     /// Hand-written copies of standard-library routines the original calls fail `gate` instead
@@ -119,27 +119,9 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
             );
         }
     };
-    let functions: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
-    let unknown: Vec<&str> = settings
-        .budgets
-        .keys()
-        .map(String::as_str)
-        .filter(|name| *name != EVERY && !functions.contains(name))
-        .collect();
-    if !unknown.is_empty() {
-        return check(
-            false,
-            format!(
-                "{FILE} sets a budget for {}, which this unit does not port (ported: {})",
-                unknown
-                    .iter()
-                    .map(|n| format!("`{n}`"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                functions.join(", ")
-            ),
-            Some(format!("rename or remove those budgets in {FILE}")),
-        );
+    let targets = budget_targets(manifest);
+    if let Some(unknown) = unknown_budget_check(&settings, &targets) {
+        return Some(unknown);
     }
     let bench = crate::app::cli_path(crate_dir);
     let Some(saved) = crate::state::load::<SavedBench>(crate_dir, LAST_BENCH) else {
@@ -161,56 +143,110 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
             None,
         );
     }
+    let kind = if manifest.classes.is_empty() {
+        "function"
+    } else {
+        "export"
+    };
+    evaluate_budgets(&settings, &targets, &saved, &bench, kind)
+}
+
+struct BudgetTarget<'a> {
+    name: &'a str,
+    bench_name: std::borrow::Cow<'a, str>,
+}
+
+fn budget_targets(manifest: &Manifest) -> Vec<BudgetTarget<'_>> {
+    manifest
+        .exports
+        .iter()
+        .map(|f| BudgetTarget {
+            name: f.name.as_str(),
+            bench_name: std::borrow::Cow::Borrowed(f.name.as_str()),
+        })
+        .chain(manifest.classes.iter().map(|c| BudgetTarget {
+            name: c.name.as_str(),
+            bench_name: std::borrow::Cow::Owned(format!("class {}", c.name)),
+        }))
+        .collect()
+}
+
+fn unknown_budget_check(settings: &Settings, targets: &[BudgetTarget<'_>]) -> Option<Check> {
+    let names: Vec<&str> = targets.iter().map(|t| t.name).collect();
+    let unknown: Vec<&str> = settings
+        .budgets
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != EVERY && !names.contains(name))
+        .collect();
+    if unknown.is_empty() {
+        return None;
+    }
+    check(
+        false,
+        format!(
+            "{FILE} sets a budget for {}, which this unit does not port (ported: {})",
+            unknown
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            names.join(", ")
+        ),
+        Some(format!("rename or remove those budgets in {FILE}")),
+    )
+}
+
+fn evaluate_budgets(
+    settings: &Settings,
+    targets: &[BudgetTarget<'_>],
+    saved: &SavedBench,
+    bench: &str,
+    kind: &str,
+) -> Option<Check> {
     let mut over = Vec::new();
     let mut within = 0;
     let mut untimed = Vec::new();
-    for name in &functions {
+    for target in targets {
         let Some(budget) = settings
             .budgets
-            .get(*name)
+            .get(target.name)
             .or_else(|| settings.budgets.get(EVERY))
         else {
             continue;
         };
-        let Some(row) = saved.rows.iter().find(|r| r.name == *name) else {
-            untimed.push(format!("`{name}` (bench has no time for it)"));
+        let Some(row) = saved
+            .rows
+            .iter()
+            .find(|r| r.name == target.bench_name.as_ref())
+        else {
+            untimed.push(format!("`{}` (bench has no time for it)", target.name));
             continue;
         };
         if row.failing {
             untimed.push(format!(
-                "`{name}` (its cases do not match, so its time is not the port's)"
+                "`{}` (its cases do not match, so its time is not the port's)",
+                target.name
             ));
             continue;
         }
-        let times = row.rust_ns / row.original_ns.max(f64::MIN_POSITIVE);
-        let ms = row.rust_ns / 1e6;
-        let mut broken = Vec::new();
-        if let Some(max) = budget.max_times_original
-            && times > max
-        {
-            broken.push(format!("{times:.2}x the original's time, over {max}x"));
-        }
-        if let Some(max) = budget.max_ms
-            && ms > max
-        {
-            broken.push(format!("{ms:.4} ms a call, over {max} ms"));
-        }
+        let broken = broken_limits(row, budget);
         if broken.is_empty() {
             within += 1;
         } else {
-            over.push(format!("`{name}`: {}", broken.join(" and ")));
+            over.push(format!("`{}`: {}", target.name, broken.join(" and ")));
         }
     }
     let mut detail = if over.is_empty() {
         format!(
             "{} within budget (bench at {})",
-            crate::report::count(within, "function"),
+            crate::report::count(within, kind),
             saved.stamp.at
         )
     } else {
         format!(
             "{} over budget (bench at {}):\n{}",
-            crate::report::count(over.len(), "function"),
+            crate::report::count(over.len(), kind),
             saved.stamp.at,
             over.join("\n")
         )
@@ -224,11 +260,28 @@ pub fn budgets_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
         detail,
         (!passed).then(|| {
             format!(
-                "make those functions faster (`rust-anything profile` shows where the time goes), \
+                "make those {kind}s faster (`rust-anything profile` shows where the time goes), \
                  or raise their budgets in {FILE}, then `rust-anything bench {bench}` and gate again"
             )
         }),
     )
+}
+
+fn broken_limits(row: &BenchRow, budget: &Budget) -> Vec<String> {
+    let times = row.rust_ns / row.original_ns.max(f64::MIN_POSITIVE);
+    let ms = row.rust_ns / 1e6;
+    let mut broken = Vec::new();
+    if let Some(max) = budget.max_times_original
+        && times > max
+    {
+        broken.push(format!("{times:.2}x the original's time, over {max}x"));
+    }
+    if let Some(max) = budget.max_ms
+        && ms > max
+    {
+        broken.push(format!("{ms:.4} ms a call, over {max} ms"));
+    }
+    broken
 }
 
 #[cfg(test)]
@@ -329,6 +382,61 @@ mod tests {
             stale.detail
         );
         let _ = std::fs::remove_dir_all(crate_dir.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn class_budgets_check_the_saved_class_benchmark() {
+        let (crate_dir, mut manifest) = crate_with(
+            "class-budgets",
+            Some(r#"{"budgets":{"*":{"max_times_original":1.0}}}"#),
+        );
+        manifest.exports.clear();
+        manifest.classes = serde_json::from_value(serde_json::json!([{
+            "name": "Counter",
+            "file": "counter.ts",
+            "line": 1,
+            "constructor": [],
+            "methods": [],
+            "blocker": null,
+        }]))
+        .unwrap();
+        save_bench(
+            &crate_dir,
+            Stamp::new(&crate_dir, "bench"),
+            &[row("class Counter", 1000.0, 2500.0, false)],
+        );
+
+        let wildcard = budgets_check(&crate_dir, &manifest).unwrap();
+
+        std::fs::write(
+            crate_dir.join(FILE),
+            r#"{"budgets":{"Counter":{"max_times_original":1.0}}}"#,
+        )
+        .unwrap();
+        let named = budgets_check(&crate_dir, &manifest).unwrap();
+
+        std::fs::write(
+            crate_dir.join(FILE),
+            r#"{"budgets":{"*":{"max_times_original":1.0},"Counter":{"max_times_original":3.0}}}"#,
+        )
+        .unwrap();
+        let overridden = budgets_check(&crate_dir, &manifest).unwrap();
+
+        let _ = std::fs::remove_dir_all(crate_dir.parent().unwrap().parent().unwrap());
+
+        assert!(!wildcard.passed, "{}", wildcard.detail);
+        assert!(
+            wildcard.detail.contains("`Counter`: 2.50x"),
+            "{}",
+            wildcard.detail
+        );
+        assert!(!named.passed, "{}", named.detail);
+        assert!(
+            named.detail.contains("`Counter`: 2.50x"),
+            "{}",
+            named.detail
+        );
+        assert!(overridden.passed, "{}", overridden.detail);
     }
 
     #[test]

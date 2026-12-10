@@ -149,6 +149,9 @@ A trailing `error` result is dropped from the port type: the Rust function retur
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
 `error` parameter, a generic function and a variadic one are refused.
 
+A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
+field: the wrapper writes only the visible fields, so the port would never see its value.
+
 ## C
 
 `bridge` passes C scalars at the C ABI, so the port keeps their width and sign.

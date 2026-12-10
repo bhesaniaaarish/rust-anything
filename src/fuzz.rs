@@ -377,18 +377,30 @@ fn random_seed() -> u64 {
     splitmix((nanos as u64) ^ u64::from(std::process::id())) % 1_000_000_000
 }
 
-/// Numbers compared by value and object keys sorted, so the same value from two runtimes (`1`
-/// and `1.0`, or the keys of one object in a different order) is one key.
+/// JavaScript numbers compared by value and object keys sorted, so `1` and `1.0` or an
+/// object with its keys in a different order have the same key. Other languages use
+/// `norm_for_language` to retain their own numeric distinctions.
 pub(crate) fn norm(v: &Value) -> Value {
+    norm_for_language(v, crate::lang::Lang::Ts)
+}
+
+/// Canonicalizes object keys for every language, but applies JavaScript's number semantics only
+/// to TypeScript/JavaScript units. Other languages retain JSON integer and float distinctions.
+pub(crate) fn norm_for_language(v: &Value, language: crate::lang::Lang) -> Value {
     match v {
-        Value::Number(n) => n
+        Value::Number(n) if language == crate::lang::Lang::Ts => n
             .as_f64()
             .and_then(serde_json::Number::from_f64)
             .map_or_else(|| v.clone(), Value::Number),
-        Value::Array(a) => Value::Array(a.iter().map(norm).collect()),
+        Value::Number(_) => v.clone(),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|item| norm_for_language(item, language))
+                .collect(),
+        ),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, x)| (k.clone(), norm(x)))
+                .map(|(k, x)| (k.clone(), norm_for_language(x, language)))
                 .collect::<BTreeMap<_, _>>()
                 .into_iter()
                 .collect(),
@@ -398,7 +410,15 @@ pub(crate) fn norm(v: &Value) -> Value {
 }
 
 pub(crate) fn key(name: &Value, args: &Value) -> String {
-    serde_json::to_string(&(norm(name), norm(args))).unwrap_or_default()
+    key_for_language(name, args, crate::lang::Lang::Ts)
+}
+
+pub(crate) fn key_for_language(name: &Value, args: &Value, language: crate::lang::Lang) -> String {
+    serde_json::to_string(&(
+        norm_for_language(name, language),
+        norm_for_language(args, language),
+    ))
+    .unwrap_or_default()
 }
 
 fn non_empty_kwargs(c: &Value) -> Option<&Value> {
@@ -408,16 +428,26 @@ fn non_empty_kwargs(c: &Value) -> Option<&Value> {
 
 /// Structural identity used to deduplicate cases in `seen`, keeping positional `args` and
 /// `kwargs` separate so calls with different argument styles stay distinct.
+#[cfg(test)]
 pub(crate) fn case_id(c: &Value) -> String {
+    case_id_for_language(c, crate::lang::Lang::Ts)
+}
+
+pub(crate) fn case_id_for_language(c: &Value, language: crate::lang::Lang) -> String {
     if let Some(class) = c.get("class") {
-        return serde_json::to_string(&("class", norm(class), norm(&c["ctor"]), norm(&c["calls"])))
-            .unwrap_or_default();
+        return serde_json::to_string(&(
+            "class",
+            norm_for_language(class, language),
+            norm_for_language(&c["ctor"], language),
+            norm_for_language(&c["calls"], language),
+        ))
+        .unwrap_or_default();
     }
     serde_json::to_string(&(
         "fn",
-        norm(&c["fn"]),
-        norm(&c["args"]),
-        non_empty_kwargs(c).map(norm),
+        norm_for_language(&c["fn"], language),
+        norm_for_language(&c["args"], language),
+        non_empty_kwargs(c).map(|v| norm_for_language(v, language)),
     ))
     .unwrap_or_default()
 }
@@ -425,6 +455,11 @@ pub(crate) fn case_id(c: &Value) -> String {
 /// The key a case is reported under by the language drivers' mismatches: the function and its
 /// arguments (with non-empty keyword arguments appended, as Python and Ruby show them), or the
 /// class with its constructor arguments and calls.
+pub(crate) fn case_keys_for_language(c: &Value, language: crate::lang::Lang) -> Vec<String> {
+    let (target, args) = case_mismatch_input(c);
+    vec![key_for_language(target, args.as_ref(), language)]
+}
+
 pub(crate) fn case_mismatch_input(c: &Value) -> (&Value, std::borrow::Cow<'_, Value>) {
     if let Some(class) = c.get("class") {
         return (
@@ -441,8 +476,7 @@ pub(crate) fn case_mismatch_input(c: &Value) -> (&Value, std::borrow::Cow<'_, Va
 }
 
 pub(crate) fn case_keys(c: &Value) -> Vec<String> {
-    let (target, args) = case_mismatch_input(c);
-    vec![key(target, args.as_ref())]
+    case_keys_for_language(c, crate::lang::Lang::Ts)
 }
 
 fn lines(text: &str) -> impl Iterator<Item = (&str, Value)> {
@@ -603,7 +637,7 @@ fn journal_inputs(
             "file": journal.display().to_string(),
             "line": i + 1,
         });
-        if !seen.insert(case_id(&input)) {
+        if !seen.insert(case_id_for_language(&input, manifest.language)) {
             counts.repeated += 1;
             continue;
         }
@@ -616,12 +650,14 @@ fn journal_inputs(
 
 /// The recorded lines of `first` that `second` recorded the same, how many `first` holds, and how
 /// many of those `second` recorded otherwise.
-fn steady_lines(first: &str, second: &str) -> (String, usize, usize) {
-    let again: HashMap<String, Value> = lines(second).map(|(_, c)| (case_id(&c), c)).collect();
+fn steady_lines(first: &str, second: &str, language: crate::lang::Lang) -> (String, usize, usize) {
+    let again: HashMap<String, Value> = lines(second)
+        .map(|(_, c)| (case_id_for_language(&c, language), c))
+        .collect();
     let (mut steady, mut recorded, mut changed) = (String::new(), 0, 0);
     for (line, c) in lines(first) {
         recorded += 1;
-        if again.get(&case_id(&c)) == Some(&c) {
+        if again.get(&case_id_for_language(&c, language)) == Some(&c) {
             steady.push_str(line);
             steady.push('\n');
         } else {
@@ -644,7 +680,9 @@ fn from_journal(
         .with_context(|| format!("reading the journal {}", journal.display()))?;
     let recording = crate_dir.join(CASES);
     let original = std::fs::read_to_string(&recording).unwrap_or_default();
-    let mut seen: HashSet<String> = lines(&original).map(|(_, c)| case_id(&c)).collect();
+    let mut seen: HashSet<String> = lines(&original)
+        .map(|(_, c)| case_id_for_language(&c, manifest.language))
+        .collect();
     let (inputs, mut counts) = journal_inputs(journal, &text, manifest, &mut seen)?;
     let (record_opts, diff_opts) = drivers(
         crate_dir,
@@ -665,12 +703,12 @@ fn from_journal(
         let first = std::fs::read_to_string(&recording).unwrap_or_default();
         harness::record_with(&record_opts, manifest, &cases)?;
         let second = std::fs::read_to_string(&recording).unwrap_or_default();
-        let (steady, recorded, changed) = steady_lines(&first, &second);
+        let (steady, recorded, changed) = steady_lines(&first, &second, manifest.language);
         counts.not_recorded = cases.len().saturating_sub(recorded);
         counts.nondeterministic = changed;
         if !steady.is_empty() {
             std::fs::write(&recording, &steady)?;
-            crate::recording::stamp_recording(&recording, &cases)?;
+            crate::recording::stamp_recording(&recording, &cases, manifest.language)?;
             let steady = std::fs::read_to_string(&recording)?;
             let d = diff_recorded(&diff_opts, recorded - changed)?;
             outcome.cases = d.total;
@@ -680,12 +718,14 @@ fn from_journal(
             let failing: HashSet<String> = d
                 .mismatches
                 .iter()
-                .map(|m| key(&m["fn"], &m["args"]))
+                .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
                 .collect();
             for (line, c) in lines(&steady) {
                 let wanted = match opts.keep {
                     Some(Keep::All) => true,
-                    Some(Keep::Mismatches) => case_keys(&c).iter().any(|k| failing.contains(k)),
+                    Some(Keep::Mismatches) => case_keys_for_language(&c, manifest.language)
+                        .iter()
+                        .any(|k| failing.contains(k)),
                     None => false,
                 };
                 if wanted {
@@ -744,7 +784,10 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
     let recording = crate_dir.join(CASES);
     let original = std::fs::read_to_string(&recording).unwrap_or_default();
     let recorded: Vec<Value> = lines(&original).map(|(_, c)| c).collect();
-    let mut seen: HashSet<String> = recorded.iter().map(case_id).collect();
+    let mut seen: HashSet<String> = recorded
+        .iter()
+        .map(|case| case_id_for_language(case, manifest.language))
+        .collect();
     let (record_opts, diff_opts) = drivers(
         &crate_dir,
         opts.cases,
@@ -794,7 +837,7 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                 };
                 let mut fresh: Vec<Value> = generated
                     .into_iter()
-                    .filter(|c| seen.insert(case_id(c)))
+                    .filter(|c| seen.insert(case_id_for_language(c, manifest.language)))
                     .collect();
                 let explored_ids = add_explored(
                     &record_opts,
@@ -822,7 +865,9 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                 }
                 outcome.dropped += harness::last_dropped(&crate_dir);
                 outcome.explored += lines(&ran)
-                    .filter(|(_, c)| explored_ids.contains(&case_id(c)))
+                    .filter(|(_, c)| {
+                        explored_ids.contains(&case_id_for_language(c, manifest.language))
+                    })
                     .count();
                 outcome.cases += d.total;
                 outcome.passed += d.passed;
@@ -835,12 +880,14 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                 let failing: HashSet<String> = d
                     .mismatches
                     .iter()
-                    .map(|m| key(&m["fn"], &m["args"]))
+                    .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
                     .collect();
                 for (line, c) in lines(&ran) {
                     let wanted = match opts.keep {
                         Some(Keep::All) => true,
-                        Some(Keep::Mismatches) => case_keys(&c).iter().any(|k| failing.contains(k)),
+                        Some(Keep::Mismatches) => case_keys_for_language(&c, manifest.language)
+                            .iter()
+                            .any(|k| failing.contains(k)),
                         None => false,
                     };
                     if wanted {
@@ -1346,7 +1393,7 @@ fn perturbed_cases(
             if let Some(kwargs) = kwargs {
                 case["kwargs"] = kwargs;
             }
-            if seen.insert(case_id(&case)) {
+            if seen.insert(case_id_for_language(&case, manifest.language)) {
                 cases.push(case);
                 made += 1;
             }
@@ -1372,7 +1419,9 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     let seed = opts.seed.unwrap_or_else(random_seed);
     let recording = crate_dir.join(CASES);
     let original = std::fs::read_to_string(&recording).unwrap_or_default();
-    let mut seen: HashSet<String> = lines(&original).map(|(_, c)| case_id(&c)).collect();
+    let mut seen: HashSet<String> = lines(&original)
+        .map(|(_, c)| case_id_for_language(&c, manifest.language))
+        .collect();
     let (record_opts, diff_opts) = drivers(&crate_dir, opts.cases, None, opts.node_args, false);
     let mut outcome = HeldOutOutcome {
         seed,
@@ -1403,7 +1452,7 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
             fits
         })
         .filter(|c| {
-            let id = case_id(c);
+            let id = case_id_for_language(c, manifest.language);
             let new = seen.insert(id.clone());
             if new {
                 fresh_ids.insert(id);
@@ -1443,11 +1492,13 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     let failing: HashSet<String> = d
         .mismatches
         .iter()
-        .map(|m| key(&m["fn"], &m["args"]))
+        .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
         .collect();
     for (_, c) in lines(&ran) {
-        let failed = case_keys(&c).iter().any(|k| failing.contains(k));
-        let id = case_id(&c);
+        let failed = case_keys_for_language(&c, manifest.language)
+            .iter()
+            .any(|k| failing.contains(k));
+        let id = case_id_for_language(&c, manifest.language);
         if fresh_ids.contains(&id) {
             outcome.fresh += 1;
             outcome.fresh_failed += usize::from(failed);
@@ -1487,7 +1538,7 @@ fn add_explored(
     let graphs = crate::explore::run_fresh(record_opts, manifest, bounds, &values)?;
     let mut ids = HashSet::new();
     for case in graphs.iter().flat_map(crate::explore::Graph::scenarios) {
-        let id = case_id(&case);
+        let id = case_id_for_language(&case, manifest.language);
         if seen.insert(id.clone()) {
             ids.insert(id);
             cases.push(case);
@@ -1540,7 +1591,7 @@ mod tests {
         let first = "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n{\"fn\":\"g\",\"args\":[1],\"ok\":7}\n\
                      {\"fn\":\"h\",\"args\":[1],\"ok\":1}\n";
         let second = "{\"fn\":\"g\",\"args\":[1],\"ok\":9}\n{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n";
-        let (steady, recorded, changed) = steady_lines(first, second);
+        let (steady, recorded, changed) = steady_lines(first, second, crate::lang::Lang::Ts);
         assert_eq!(steady, "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n");
         assert_eq!(
             (recorded, changed),
@@ -1557,7 +1608,10 @@ mod tests {
             "exports": [{ "name": "f", "file": "a.py", "line": 1, "params": [], "returns": "str", "is_async": false }],
         }))
         .unwrap();
-        let mut seen = HashSet::from([case_id(&json!({ "fn": "f", "args": [0] }))]);
+        let mut seen = HashSet::from([case_id_for_language(
+            &json!({ "fn": "f", "args": [0] }),
+            manifest.language,
+        )]);
         let text = "{\"fn\":\"f\",\"args\":[1],\"expected\":{\"ok\":1}}\n\n\
                     {\"fn\":\"f\",\"args\":[1]}\n{\"fn\":\"f\",\"args\":[0]}\n\
                     {\"fn\":\"f\",\"args\":[2],\"kwargs\":{\"k\":1}}\n{\"fn\":\"gone\",\"args\":[]}\n";
@@ -1586,10 +1640,45 @@ mod tests {
     }
 
     #[test]
+    fn python_journal_treats_a_float_call_as_new_after_an_integer_recording() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x",
+            "root": "/",
+            "unit": "a.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "a-rs",
+            "exports": [{ "name": "is_odd", "file": "a.py", "line": 1, "params": [], "returns": "bool", "is_async": false }]
+        }))
+        .unwrap();
+        let recorded = json!({ "fn": "is_odd", "args": [3] });
+        let mut seen = HashSet::from([case_id_for_language(&recorded, manifest.language)]);
+        let (inputs, counts) = journal_inputs(
+            Path::new("journal.jsonl"),
+            r#"{"fn":"is_odd","args":[3.0]}"#,
+            &manifest,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(counts.new, 1);
+        assert_eq!(counts.repeated, 0);
+        assert!(inputs.contains(r#""args":[3.0]"#));
+    }
+
+    #[test]
     fn mismatches_find_their_cases_across_driver_shapes() {
         let ruby = json!({ "fn": "f", "args": [1, "a"], "kwargs": { "sep": "-" }, "ok": 2 });
         let shown = json!({ "fn": "f", "args": [1.0, "a", { "sep": "-" }] });
         assert!(case_keys(&ruby).contains(&key(&shown["fn"], &shown["args"])));
+        let js = json!({ "fn": "f", "args": [1] });
+        let js_shown = json!({ "fn": "f", "args": [1.0] });
+        assert!(
+            case_keys_for_language(&js, crate::lang::Lang::Ts).contains(&key_for_language(
+                &js_shown["fn"],
+                &js_shown["args"],
+                crate::lang::Lang::Ts
+            ))
+        );
         let class = json!({ "class": "C", "ctor": [1], "calls": [], "results": [] });
         let reported = json!({ "fn": "C", "args": [[1], []] });
         assert_eq!(
@@ -2125,8 +2214,8 @@ mod tests {
         let recorded = "{\"fn\":\"flip\",\"args\":[true],\"ok\":false}\n";
 
         let mut blocked = HashSet::from([
-            case_id(&json!({ "fn": "flip", "args": [true] })),
-            case_id(&json!({ "fn": "flip", "args": [false] })),
+            case_id_for_language(&json!({ "fn": "flip", "args": [true] }), manifest.language),
+            case_id_for_language(&json!({ "fn": "flip", "args": [false] }), manifest.language),
         ]);
         assert!(
             perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut blocked).is_empty(),
@@ -2135,7 +2224,10 @@ mod tests {
 
         let mut kwargs_only = HashSet::from([
             case_id(&json!({ "fn": "flip", "args": [true] })),
-            case_id(&json!({ "fn": "flip", "args": [false], "kwargs": { "k": 1 } })),
+            case_id_for_language(
+                &json!({ "fn": "flip", "args": [false], "kwargs": { "k": 1 } }),
+                manifest.language,
+            ),
         ]);
         let generated = perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut kwargs_only);
         assert_eq!(generated.len(), 1, "{generated:?}");
@@ -2246,7 +2338,7 @@ mod tests {
             ];
             let signatures = Signatures::of(&manifest);
             let base = json!({ "fn": "tag", "args": [], "kwargs": { "text": value, "suffix": "!", "extra": 9 } });
-            let mut seen = HashSet::from([case_id(&base)]);
+            let mut seen = HashSet::from([case_id_for_language(&base, manifest.language)]);
             let generated =
                 perturbed_cases(&base.to_string(), &manifest, &signatures, 1, 7, &mut seen);
             assert_eq!(generated.len(), 1, "{ty}: {generated:?}");
@@ -2260,7 +2352,7 @@ mod tests {
             if let Some(expected) = expected {
                 assert_eq!(case["kwargs"]["text"], expected);
             }
-            let mut blocked = HashSet::from([case_id(case)]);
+            let mut blocked = HashSet::from([case_id_for_language(case, manifest.language)]);
             // These types have exactly one sign/boolean perturbation.
             if ty != "string" {
                 assert!(

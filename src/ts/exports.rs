@@ -2,8 +2,8 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BindingPattern, Declaration, Expression, FormalParameters, Statement, TSTypeAnnotation,
-    UnaryOperator,
+    BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, FormalParameters,
+    Statement, TSTypeAnnotation, UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -395,7 +395,11 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
     };
 
     let function_entry = |f: &oxc_ast::ast::Function, doc: &JsDoc, exported: Option<String>| {
-        let id = f.id.as_ref()?;
+        let name = match (&exported, f.id.as_ref()) {
+            (Some(e), _) => e.clone(),
+            (None, Some(id)) => id.name.as_str().to_string(),
+            (None, None) => return None,
+        };
         let params = params(&f.params, doc);
         let code = text(f.span);
         let returns = inferred_returns(
@@ -416,7 +420,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
             mutates,
             prints,
             warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
-            name: exported.unwrap_or_else(|| id.name.as_str().to_string()),
+            name,
             file: path.to_string(),
             line: line(f.span.start),
             blocker,
@@ -429,63 +433,66 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
             ..Default::default()
         })
     };
-    let declarator_entry = |declarator: &oxc_ast::ast::VariableDeclarator,
-                            doc: &JsDoc,
-                            exported: Option<String>| {
-        let name = binding_name(&declarator.id)?;
-        let type_names =
-            |tp: Option<&oxc_ast::ast::TSTypeParameterDeclaration>| type_params_of(tp, &text);
-        let (fn_params, returns, is_async, is_generator, span, type_params) = match &declarator.init
-        {
-            Some(Expression::ArrowFunctionExpression(f)) => (
-                &f.params,
-                f.return_type.as_deref(),
-                f.r#async,
-                false,
-                f.span,
-                type_names(f.type_parameters.as_deref()),
-            ),
-            Some(Expression::FunctionExpression(f)) => (
-                &f.params,
-                f.return_type.as_deref(),
-                f.r#async,
-                f.generator,
-                f.span,
-                type_names(f.type_parameters.as_deref()),
-            ),
-            _ => return None,
+    let expr_entry =
+        |name: String, init: Option<&Expression>, doc: &JsDoc, exported: Option<String>| {
+            let type_names =
+                |tp: Option<&oxc_ast::ast::TSTypeParameterDeclaration>| type_params_of(tp, &text);
+            let (fn_params, returns, is_async, is_generator, span, type_params) = match init {
+                Some(Expression::ArrowFunctionExpression(f)) => (
+                    &f.params,
+                    f.return_type.as_deref(),
+                    f.r#async,
+                    false,
+                    f.span,
+                    type_names(f.type_parameters.as_deref()),
+                ),
+                Some(Expression::FunctionExpression(f)) => (
+                    &f.params,
+                    f.return_type.as_deref(),
+                    f.r#async,
+                    f.generator,
+                    f.span,
+                    type_names(f.type_parameters.as_deref()),
+                ),
+                _ => return None,
+            };
+            let params = params(fn_params, doc);
+            let code = text(span);
+            let block_body = match init {
+                Some(Expression::ArrowFunctionExpression(f)) => {
+                    matches!(f.body, oxc_ast::ast::ArrowFunctionBody::FunctionBody(_))
+                }
+                _ => true,
+            };
+            let returns =
+                inferred_returns(returns_of(returns, doc), &code, is_generator, block_body);
+            let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
+            Some(ExportedFn {
+                mutates,
+                prints,
+                warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
+                name: exported.unwrap_or(name),
+                file: path.to_string(),
+                line: line(span.start),
+                blocker: if fn_params.rest.is_some() {
+                    Some("takes a rest parameter".to_string())
+                } else {
+                    effect_blocker(&params, &code)
+                },
+                params,
+                returns,
+                is_async,
+                is_generator,
+                type_params,
+                uses_instanceof: uses_instanceof(&code),
+                ..Default::default()
+            })
         };
-        let params = params(fn_params, doc);
-        let code = text(span);
-        let block_body = match &declarator.init {
-            Some(Expression::ArrowFunctionExpression(f)) => {
-                matches!(f.body, oxc_ast::ast::ArrowFunctionBody::FunctionBody(_))
-            }
-            _ => true,
+    let declarator_entry =
+        |declarator: &oxc_ast::ast::VariableDeclarator, doc: &JsDoc, exported: Option<String>| {
+            let name = binding_name(&declarator.id)?;
+            expr_entry(name, declarator.init.as_ref(), doc, exported)
         };
-        let returns = inferred_returns(returns_of(returns, doc), &code, is_generator, block_body);
-        let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
-        Some(ExportedFn {
-            mutates,
-            prints,
-            warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
-            name: exported.unwrap_or(name),
-            file: path.to_string(),
-            line: line(span.start),
-            blocker: if fn_params.rest.is_some() {
-                Some("takes a rest parameter".to_string())
-            } else {
-                effect_blocker(&params, &code)
-            },
-            params,
-            returns,
-            is_async,
-            is_generator,
-            type_params,
-            uses_instanceof: uses_instanceof(&code),
-            ..Default::default()
-        })
-    };
 
     let mut out = Vec::new();
     let mut local = std::collections::HashMap::new();
@@ -502,6 +509,22 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                     for declarator in &vars.declarations {
                         out.extend(declarator_entry(declarator, &doc, None));
                     }
+                }
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f)
+                    if f.body.is_some() != declarations =>
+                {
+                    out.extend(function_entry(f, &doc, Some("default".to_string())));
+                }
+                ExportDefaultDeclarationKind::ArrowFunctionExpression(_) if !declarations => {
+                    out.extend(expr_entry(
+                        "default".into(),
+                        export.declaration.as_expression(),
+                        &doc,
+                        Some("default".into()),
+                    ));
                 }
                 _ => {}
             },
@@ -854,6 +877,37 @@ mod tests {
         assert_eq!(by("quiet").returns, "void");
         assert_eq!(by("arrow").returns, "unknown");
         assert_eq!(by("pure").blocker, None);
+    }
+
+    #[test]
+    fn reads_each_form_of_export_default_as_default() {
+        let named = exported_functions(
+            "a.ts",
+            "export default function slugify(s: string): string { return s }\n",
+        );
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].name, "default");
+        assert_eq!(named[0].returns, "string");
+        let anonymous = exported_functions(
+            "b.ts",
+            "export default function (n: number): number { return n }\n",
+        );
+        assert_eq!(anonymous[0].name, "default");
+        let arrow = exported_functions(
+            "c.ts",
+            "export default (s: string): number => s.length\nexport function other(): void {}\n",
+        );
+        let names: Vec<_> = arrow.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["default", "other"]);
+    }
+
+    #[test]
+    fn an_export_default_overload_is_declared_once() {
+        let declared = declared_functions(
+            "d.ts",
+            "export default function f(a: string): string;\nexport default function f(a: number): number;\nexport default function f(a: any): any { return a }\n",
+        );
+        assert_eq!(declared.len(), 2);
     }
 
     #[test]

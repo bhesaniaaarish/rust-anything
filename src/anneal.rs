@@ -230,7 +230,17 @@ fn errors(receipt: Option<&Value>) -> String {
             .map(str::to_string)
             .collect(),
     };
+    // A receipt carries every entry Anneal refused; the check names the first three and, unlike a
+    // silent cut, says how many it left out and where they are (recording.rs says the same for the
+    // files that never ran).
+    let total = lines.len();
     lines.truncate(3);
+    if total > 3 {
+        lines.push(format!(
+            "{}, listed in {RECEIPT}",
+            crate::report::count(total - 3, "more error")
+        ));
+    }
     if let Some(hint) = receipt.and_then(|r| r["hint"].as_str()) {
         lines.push(format!("hint: {}", first_line(hint)));
     }
@@ -480,6 +490,63 @@ mod tests {
         .unwrap();
         assert!(!c.passed);
         assert!(c.fix.unwrap().contains("refuses this code today"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn more_than_three_errors_say_how_many_the_receipt_holds() {
+        let dir = crate_dir("many", true);
+        // The receipt's `detail` is a JSON string holding Anneal's own result, as `cargo anneal`
+        // writes it; `unsupported` is the list `errors` flattens into lines.
+        let receipt = |n: usize| {
+            let unsupported: Vec<Value> = (1..=n)
+                .map(|i| {
+                    serde_json::json!({
+                        "def_id": i,
+                        "path": format!("f{i}"),
+                        "reason": "unsupported type: &u64",
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "status": "unsupported",
+                "phase": "capture",
+                "detail": serde_json::json!({
+                    "status": "unsupported",
+                    "unsupported": unsupported,
+                })
+                .to_string(),
+            })
+            .to_string()
+        };
+        let mut notes = Vec::new();
+        let detail = |n: usize, notes: &mut Vec<String>| {
+            check_with(
+                &dir,
+                1,
+                Mode::Report,
+                Some(fake(&dir, 1, Some(receipt(n).as_str()))),
+                true,
+                notes,
+            )
+            .unwrap()
+            .detail
+        };
+        assert_eq!(
+            detail(5, &mut notes),
+            format!(
+                "warning: not supported for this code: f1: unsupported type: &u64\n\
+                 f2: unsupported type: &u64\nf3: unsupported type: &u64\n\
+                 2 more errors, listed in {RECEIPT}"
+            )
+        );
+        // Three fit: no line says more were left out.
+        assert_eq!(
+            detail(3, &mut notes),
+            "warning: not supported for this code: f1: unsupported type: &u64\n\
+             f2: unsupported type: &u64\nf3: unsupported type: &u64"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

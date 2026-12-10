@@ -2163,11 +2163,18 @@ pub fn with_from(line: &str, from: &Value) -> String {
 /// the input each one recorded. A driver leaves some inputs out (timed out, not encodable), so
 /// each line is matched to the next input with the same call, or to the next input of the same
 /// function. `None` when no input has a `from`.
-pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
+pub(crate) fn stamp_sources(
+    text: &str,
+    inputs: &[Value],
+    language: crate::lang::Lang,
+) -> Option<String> {
     if !inputs.iter().any(|c| c.get(FROM).is_some()) {
         return None;
     }
-    let ids: Vec<String> = inputs.iter().map(crate::fuzz::case_id).collect();
+    let ids: Vec<String> = inputs
+        .iter()
+        .map(|case| crate::fuzz::case_id_for_language(case, language))
+        .collect();
     let name = |c: &Value| {
         c["fn"]
             .as_str()
@@ -2179,7 +2186,7 @@ pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
     for line in text.lines() {
         let mut stamped = None;
         if let Ok(case) = crate::harness::parse_deep(line) {
-            let id = crate::fuzz::case_id(&case);
+            let id = crate::fuzz::case_id_for_language(&case, language);
             let end = (next + 256).min(inputs.len());
             let at = (next..end).find(|&j| ids[j] == id).or_else(|| {
                 (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
@@ -2196,10 +2203,14 @@ pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
 }
 
 /// Puts the `from` of each input on the lines of the recording at `out`, in place.
-pub(crate) fn stamp_recording(out: &Path, inputs: &[Value]) -> Result<()> {
+pub(crate) fn stamp_recording(
+    out: &Path,
+    inputs: &[Value],
+    language: crate::lang::Lang,
+) -> Result<()> {
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
-    if let Some(stamped) = stamp_sources(&text, inputs) {
+    if let Some(stamped) = stamp_sources(&text, inputs, language) {
         std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
     }
     Ok(())
@@ -3897,7 +3908,7 @@ mod source_tests {
         ];
         // The driver left out input 2 and wrote the arguments of input 3 as floats.
         let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n{\"fn\":\"f\",\"args\":[2],\"ok\":2}\n{\"fn\":\"f\",\"args\":[4.0],\"ok\":4}\n";
-        let stamped = stamp_sources(text, &inputs).unwrap();
+        let stamped = stamp_sources(text, &inputs, crate::lang::Lang::Ts).unwrap();
         let lines: Vec<&str> = stamped.lines().collect();
         assert_eq!(lines[0], r#"{"fn":"f","args":[1],"ok":1}"#);
         assert!(
@@ -3910,7 +3921,28 @@ mod source_tests {
             "{}",
             lines[2]
         );
-        assert_eq!(stamp_sources(text, &inputs[..1]), None);
+        assert_eq!(
+            stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
+            None
+        );
+    }
+
+    #[test]
+    fn python_recording_keeps_the_source_of_integer_and_float_inputs_separate() {
+        let inputs = vec![
+            json!({ "fn": "is_odd", "args": [3], "from": { "source": "inputs", "line": 1 } }),
+            json!({ "fn": "is_odd", "args": [3.0], "from": { "source": "inputs", "line": 2 } }),
+        ];
+        let text = concat!(
+            r#"{"fn":"is_odd","args":[3],"ok":true}"#,
+            "\n",
+            r#"{"fn":"is_odd","args":[3.0],"error":"TypeError"}"#,
+            "\n",
+        );
+        let stamped = stamp_sources(text, &inputs, crate::lang::Lang::Python).unwrap();
+        let lines: Vec<&str> = stamped.lines().collect();
+        assert!(lines[0].ends_with(r#""line":1}}"#), "{}", lines[0]);
+        assert!(lines[1].ends_with(r#""line":2}}"#), "{}", lines[1]);
     }
 
     #[test]

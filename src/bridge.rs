@@ -886,6 +886,9 @@ fn without_literals(t: &str) -> String {
     out
 }
 
+/// Why every default export of a unit with several stays in TS.
+pub(crate) const MULTI_DEFAULT_REASON: &str = "the unit has more than one default export";
+
 /// Types a bridge carries as data though they are not declared in the project.
 const DATA_TYPES: &[&str] = &[
     "Array",
@@ -2960,6 +2963,27 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             });
         }
     }
+    // A unit has one default export: when files bring more, they all stay in TS, since the port
+    // names every export by itself.
+    if lang == crate::lang::Lang::Ts
+        && exports
+            .iter()
+            .map(|f| &f.name)
+            .chain(js_only.iter().map(|j| &j.name))
+            .filter(|n| *n == "default")
+            .count()
+            > 1
+    {
+        let (defaults, rest): (Vec<_>, Vec<_>) =
+            exports.into_iter().partition(|f| f.name == "default");
+        exports = rest;
+        js_only.extend(defaults.into_iter().map(|f| JsOnly {
+            name: f.name,
+            file: f.file,
+            line: f.line,
+            reason: MULTI_DEFAULT_REASON.to_string(),
+        }));
+    }
     let mut defined: Vec<(&str, String)> = exports
         .iter()
         .map(|f| (f.name.as_str(), format!("{}:{}", f.file, f.line)))
@@ -2993,7 +3017,10 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         );
     }
     check_as_json(&opts.as_json, &type_params, &unit.id)?;
-    if let Some(pair) = defined.windows(2).find(|w| w[0].0 == w[1].0) {
+    if let Some(pair) = defined
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && !(lang == crate::lang::Lang::Ts && w[0].0 == "default"))
+    {
         bail!(
             "`{}` is defined twice in `{}` ({} and {}), and the bridge names every export by \
              itself, so one would silently replace the other. Bridge the module you want on its \
@@ -3169,8 +3196,14 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         notes.push("The unit works with string offsets: src/utf16.rs has UTF-16 helpers that match JS indexing. A substring that can cut a surrogate pair goes back to JS as a `serde_json::Value` built by `js::utf16_string(utf16::slice_units(..))`, not a `String` (run `refresh` after changing the signature).".into());
     }
     for j in &js_only {
+        // The shadow forwards a default only when one source file has it.
+        let tail = if j.reason == MULTI_DEFAULT_REASON {
+            "The shadow module cannot forward it: keep default imports on the original files, or bridge each file on its own (`rust-anything bridge <root> <file>`)."
+        } else {
+            "The shadow module re-exports the original."
+        };
         notes.push(format!(
-            "`{}` stays in {}: {}. The shadow module re-exports the original.",
+            "`{}` stays in {}: {}. {tail}",
             j.name,
             lang.name(),
             j.reason
@@ -4008,6 +4041,37 @@ mod tests {
             "{err:#}"
         );
         assert!(!out.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_ports_a_file_whose_only_export_is_a_default_function() {
+        let dir = crate::app::temp_dir("bridge-only-default").unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/add.ts"),
+            "export default function (a: number, b: number): number { return a + b; }\n",
+        )
+        .unwrap();
+        let out = dir.join("rust/add-rs");
+        let outcome = bridge(&Options {
+            root: &dir,
+            unit: "src/add.ts",
+            kind: Some(Kind::Napi),
+            out: Some(out.clone()),
+            name: None,
+            force: false,
+            lang: None,
+            keep: vec![],
+            batch: vec![],
+            allocator: Allocator::default(),
+            as_json: vec![],
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, vec!["default".to_string()]);
+        let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("pub fn default"), "{lib}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
