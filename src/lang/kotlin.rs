@@ -299,7 +299,12 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+pub fn resolve(
+    spec: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    dirs: &super::java::DirIndex,
+) -> super::Resolution {
     // `import a.b.C as Alias` keeps the dotted path, not the local alias.
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
@@ -317,12 +322,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             }
             // Kotlin `package a.b` maps to a folder; find any file in that folder.
             let dir = join(&pkg.src_root, p);
-            if let Some((_, i)) = index
-                .iter()
-                .filter(|(f, _)| f.rsplit_once('/').is_some_and(|(d, _)| d == dir))
-                .min_by_key(|(f, _)| **f)
-            {
-                return Some(*i);
+            if let Some(&(_, i)) = dirs.0.get(dir.as_str()) {
+                return Some(i);
             }
         }
         None
@@ -1427,6 +1428,41 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_finds_the_smallest_file_of_a_package_folder() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src/main/kotlin".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/main/kotlin/a/b/Z.kt", 0usize),
+            ("src/main/kotlin/a/b/M.kt", 1usize),
+            ("src/main/kotlin/a/b/c/Deep.kt", 2usize),
+            ("src/main/kotlin/Root.kt", 3usize),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            crate::lang::Resolution::File(i) => Some(i),
+            _ => None,
+        };
+        assert_eq!(file("a.b.*"), Some(1));
+        assert_eq!(
+            file("a.b.Missing"),
+            Some(1),
+            "falls back to the parent package"
+        );
+        assert_eq!(file("a.b.c.Deep"), Some(2));
+        assert_eq!(file("Root"), Some(3), "a class file is found by its path");
+        assert_eq!(file("other.*"), None);
+    }
 
     #[test]
     fn this_state_and_calls_are_told_apart_from_plain_reads() {

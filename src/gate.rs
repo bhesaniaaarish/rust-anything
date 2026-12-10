@@ -2534,11 +2534,12 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
                 runtime: false,
             },
         );
+        let shrink_before = tests_baseline(crate_dir)
+            .and_then(|b| b.recorded_cases)
+            .filter(|&before| verified.cases < before && verified.minimized_from(before).is_none());
         pre.problems.extend(verified.problems);
         pre.notes.extend(verified.notes);
-        if let Some(before) = tests_baseline(crate_dir).and_then(|b| b.recorded_cases)
-            && verified.cases < before
-        {
+        if let Some(before) = shrink_before {
             pre.problems.push(format!(
                 "the recording shrank: {before} cases at the last passing gate, {} now: run \
                  `rust-anything gate {}` (with --accept-smaller-recording if that is meant)",
@@ -2581,6 +2582,48 @@ pub fn known_diffs_problem(crate_dir: &Path, accepted: usize, total: usize) -> O
         .map(|c| c.detail)
 }
 
+fn recording_shrink_outcome(
+    crate_dir: &Path,
+    verified: &crate::recording::Verification,
+    accept_smaller_recording: bool,
+) -> (Option<String>, Option<String>) {
+    let cases = verified.cases;
+    let Some(before) = tests_baseline(crate_dir).and_then(|b| b.recorded_cases) else {
+        return (None, None);
+    };
+    if cases >= before {
+        return (None, None);
+    }
+    if accept_smaller_recording {
+        return (
+            Some(format!(
+                "the recording has {cases} cases, {before} at the last passing gate: accepted with \
+                 --accept-smaller-recording"
+            )),
+            None,
+        );
+    }
+    if let Some(minimized) = verified.minimized_from(before) {
+        let dropped = minimized.dropped;
+        return (
+            Some(format!(
+                "the recording has {cases} cases, {before} at the last passing gate: accepted as \
+                 minimized ({dropped} dropped)"
+            )),
+            None,
+        );
+    }
+    (
+        None,
+        Some(format!(
+            "the recording shrank: {before} cases at the last passing gate, {cases} now. A port \
+             passes more easily against fewer cases; if the original really lost behavior, \
+             `rust-anything gate {} --accept-smaller-recording` says so in the verdict",
+            crate::app::cli_path(crate_dir)
+        )),
+    )
+}
+
 /// The recording's own check: it can be trusted (`recording::verify`), and it did not shrink
 /// since the last passing gate.
 fn recording_check(
@@ -2602,25 +2645,10 @@ fn recording_check(
         },
     );
     let mut problems = verified.problems.clone();
-    if let Some(before) = tests_baseline(crate_dir).and_then(|b| b.recorded_cases)
-        && verified.cases < before
-    {
-        if opts.accept_smaller_recording {
-            notes.push(format!(
-                "the recording has {} cases, {before} at the last passing gate: accepted with \
-                 --accept-smaller-recording",
-                verified.cases
-            ));
-        } else {
-            problems.push(format!(
-                "the recording shrank: {before} cases at the last passing gate, {} now. A port \
-                 passes more easily against fewer cases; if the original really lost behavior, \
-                 `rust-anything gate {} --accept-smaller-recording` says so in the verdict",
-                verified.cases,
-                crate::app::cli_path(crate_dir)
-            ));
-        }
-    }
+    let (shrink_note, shrink_problem) =
+        recording_shrink_outcome(crate_dir, &verified, opts.accept_smaller_recording);
+    notes.extend(shrink_note);
+    problems.extend(shrink_problem);
     if let Some(n) = verified.dropped.filter(|n| *n > 0 && problems.is_empty()) {
         notes.push(format!(
             "record could not record {n} generated cases: accepted with --accept-dropped"
@@ -6887,6 +6915,111 @@ mod guard_tests {
                 .iter()
                 .any(|n| n.contains("--accept-smaller-recording")),
             "{notes:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_verified_minimization_keeps_a_recording_trusted() {
+        let (dir, m) = crate_with("guard-minimize", "1");
+        crate::recording::save_fingerprint(&dir, &m, None).unwrap();
+        let mut more = std::fs::read_to_string(dir.join(CASES)).unwrap();
+        more = more.repeat(5);
+        std::fs::write(dir.join(CASES), &more).unwrap();
+        crate::recording::save_fingerprint(&dir, &m, None).unwrap();
+        save_baseline(&dir, None, None).unwrap();
+        let meta_path = dir.join("recorded-from.json");
+        let before_meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        let before_hash = before_meta
+            .get("cases_hash")
+            .and_then(serde_json::Value::as_str)
+            .unwrap()
+            .to_string();
+        assert!(!before_hash.is_empty());
+        let min = crate::cases::minimize(&dir, true).unwrap();
+        assert_eq!(min.cases, 5);
+        assert_eq!(min.kept, 1);
+        let mut notes = Vec::new();
+        let c = recording_check(&dir, &m, &GateOptions::default(), &mut notes).unwrap();
+        let preflight = enable_preflight(&dir, &m, true);
+        assert!(c.passed, "{c:?}");
+        assert!(
+            !preflight
+                .problems
+                .iter()
+                .any(|p| p.contains("the recording shrank")),
+            "{:?}",
+            preflight.problems
+        );
+        let saved_receipt = std::fs::read(&meta_path).unwrap();
+        let mut after_meta: serde_json::Value = serde_json::from_slice(&saved_receipt).unwrap();
+        let after_hash = after_meta
+            .get("cases_hash")
+            .and_then(serde_json::Value::as_str)
+            .unwrap()
+            .to_string();
+        assert!(!after_hash.is_empty());
+        assert_ne!(after_hash, before_hash);
+        assert_eq!(
+            after_meta
+                .get("minimized")
+                .and_then(|v| v.get("from_hash"))
+                .and_then(serde_json::Value::as_str),
+            Some(before_hash.as_str())
+        );
+        assert_eq!(
+            after_meta
+                .get("minimized")
+                .and_then(|v| v.get("to_hash"))
+                .and_then(serde_json::Value::as_str),
+            Some(after_hash.as_str())
+        );
+        {
+            let minimized = after_meta
+                .get_mut("minimized")
+                .and_then(serde_json::Value::as_object_mut)
+                .unwrap();
+            assert!(minimized.remove("from_hash").is_some());
+            assert!(minimized.remove("to_hash").is_some());
+        }
+        std::fs::write(&meta_path, serde_json::to_vec(&after_meta).unwrap()).unwrap();
+        let mut unbound_notes = Vec::new();
+        let unbound_check =
+            recording_check(&dir, &m, &GateOptions::default(), &mut unbound_notes).unwrap();
+        let unbound_preflight = enable_preflight(&dir, &m, true);
+        std::fs::write(&meta_path, &saved_receipt).unwrap();
+        assert!(!unbound_check.passed, "{unbound_check:?}");
+        assert!(
+            unbound_preflight
+                .problems
+                .iter()
+                .any(|p| p.contains("the recording shrank")),
+            "{:?}",
+            unbound_preflight.problems
+        );
+        let live = std::fs::read_to_string(dir.join(CASES)).unwrap();
+        assert!(live.contains("\"ok\":1"));
+        let tampered = live.replacen("\"ok\":1", "\"ok\":2", 1);
+        std::fs::write(dir.join(CASES), tampered).unwrap();
+        let mut tampered_notes = Vec::new();
+        let tampered_check =
+            recording_check(&dir, &m, &GateOptions::default(), &mut tampered_notes).unwrap();
+        let tampered_preflight = enable_preflight(&dir, &m, true);
+        assert!(
+            !tampered_check.passed
+                && tampered_check
+                    .detail
+                    .contains("changed since `record` wrote it"),
+            "{tampered_check:?}"
+        );
+        assert!(
+            tampered_preflight
+                .problems
+                .iter()
+                .any(|p| p.contains("the recording shrank")),
+            "{:?}",
+            tampered_preflight.problems
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

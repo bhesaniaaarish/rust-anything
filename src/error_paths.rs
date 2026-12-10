@@ -47,13 +47,21 @@ fn indent(line: &str) -> usize {
 
 fn is_comment(lang: Lang, line: &str) -> bool {
     let t = line.trim_start();
-    t.starts_with("//")
-        || t.starts_with("/*")
+    let comments = comments(lang);
+    comments.line.iter().any(|prefix| t.starts_with(prefix))
+        || comments.block.is_some_and(|(open, _)| t.starts_with(open))
+        // The middle line of a block comment, which starts with `*` in every language that has one.
         || t.starts_with('*')
-        || (matches!(
-            lang,
-            Lang::Python | Lang::Ruby | Lang::Php | Lang::Powershell
-        ) && t.starts_with('#'))
+}
+
+/// Whether the block comment of `lang` opens at the start of `line`: such a line is a comment of
+/// its own, but it also decides what the lines below it are, so [`body`] reads it rather than
+/// skipping it.
+fn opens_block(lang: Lang, line: &str) -> bool {
+    let t = line.trim_start();
+    comments(lang)
+        .block
+        .is_some_and(|(open, _)| t.starts_with(open))
 }
 
 /// How many more brackets a Python line opens than it closes, outside strings and comments.
@@ -132,8 +140,11 @@ fn body(lang: Lang, lines: &[&str], start: usize) -> Range<usize> {
             let mut opened = false;
             let mut scan = Scanner::new(lang);
             for (i, line) in lines.iter().enumerate().skip(start) {
-                if !scan.inside() && is_comment(lang, line) && !line.trim_start().starts_with("/*")
-                {
+                // A comment line hides its braces, and `Scanner` blanks them anyway: skip it so a
+                // body that starts inside a block comment does not read a `*` line as code. The
+                // line that *opens* the block is read, because it is what tells the scanner the
+                // lines below it are comment too.
+                if !scan.inside() && is_comment(lang, line) && !opens_block(lang, line) {
                     continue;
                 }
                 for c in scan.line(line, true).chars() {
@@ -156,32 +167,59 @@ fn body(lang: Lang, lines: &[&str], start: usize) -> Range<usize> {
     }
 }
 
-/// How a language comments out a block of code: its opener and its closer. One closed set, so a
-/// language added to [`Lang`] has to say which it is; `None` reads its lines as they are.
-fn block_comment(lang: Lang) -> Option<(&'static str, &'static str)> {
+/// How a language comments code out: the prefixes that comment out the rest of their line, and the
+/// opener and closer of a block comment, when it has one. One closed set, so a language added to
+/// [`Lang`] has to say which it is, and [`is_comment`] and [`Scanner`] read the same answer.
+struct Comments {
+    /// Prefixes that comment out the rest of their line; PHP takes both `#` and `//`.
+    line: &'static [&'static str],
+    /// Whether one of `line` comments its line out from wherever it sits. Ruby's `%w[...]` and
+    /// `/.../` hold a `#` that [`Scanner`] cannot see, so Ruby reads `#` at the start of a line
+    /// only, which is where the language writes it and where `is_comment` already read it.
+    line_anywhere: bool,
+    block: Option<(&'static str, &'static str)>,
+}
+
+fn comments(lang: Lang) -> Comments {
     match lang {
         // Python has no block comment: a docstring is a string.
-        Lang::Python => None,
+        Lang::Python => Comments {
+            line: &["#"],
+            line_anywhere: true,
+            block: None,
+        },
         // `=begin` ... `=end`, which Ruby writes alone on their line.
-        Lang::Ruby => Some(("=begin", "=end")),
+        Lang::Ruby => Comments {
+            line: &["#"],
+            line_anywhere: false,
+            block: Some(("=begin", "=end")),
+        },
         // `<#` ... `#>`, which can sit anywhere on the line.
-        Lang::Powershell => Some(("<#", "#>")),
-        Lang::Ts
-        | Lang::Go
-        | Lang::C
-        | Lang::Java
-        | Lang::Kotlin
-        | Lang::Php
-        | Lang::Csharp
-        | Lang::Swift => Some(("/*", "*/")),
+        Lang::Powershell => Comments {
+            line: &["#"],
+            line_anywhere: true,
+            block: Some(("<#", "#>")),
+        },
+        Lang::Php => Comments {
+            line: &["#", "//"],
+            line_anywhere: true,
+            block: Some(("/*", "*/")),
+        },
+        Lang::Ts | Lang::Go | Lang::C | Lang::Java | Lang::Kotlin | Lang::Csharp | Lang::Swift => {
+            Comments {
+                line: &["//"],
+                line_anywhere: true,
+                block: Some(("/*", "*/")),
+            }
+        }
     }
 }
 
 struct Scanner {
     in_comment: bool,
     in_string: Option<char>,
-    /// The block comment of the file being read, when it has one this scanner can find.
-    block: Option<(&'static str, &'static str)>,
+    /// How the file being read comments its code, so a marker inside a line comment opens nothing.
+    comments: Comments,
 }
 
 impl Scanner {
@@ -189,7 +227,7 @@ impl Scanner {
         Scanner {
             in_comment: false,
             in_string: None,
-            block: block_comment(lang),
+            comments: comments(lang),
         }
     }
 
@@ -205,12 +243,18 @@ impl Scanner {
                 .enumerate()
                 .all(|(i, t)| chars.get(k + i) == Some(&t))
         };
+        // Where the code starts: the only place a language whose quoting this scanner cannot see
+        // (Ruby) is trusted to have a line comment.
+        let start = chars
+            .iter()
+            .position(|c| !c.is_whitespace())
+            .unwrap_or(chars.len());
         let mut out = String::new();
         let mut escaped = false;
         let mut k = 0;
         while k < chars.len() {
             if self.in_comment {
-                match self.block {
+                match self.comments.block {
                     Some((_, close)) if at(k, close) => {
                         self.in_comment = false;
                         k += close.chars().count();
@@ -221,13 +265,20 @@ impl Scanner {
                 }
                 continue;
             }
-            if self.in_string.is_none()
-                && let Some((open, _)) = self.block
-                && at(k, open)
-            {
-                self.in_comment = true;
-                k += open.chars().count();
-                continue;
+            if self.in_string.is_none() {
+                if let Some((open, _)) = self.comments.block
+                    && at(k, open)
+                {
+                    self.in_comment = true;
+                    k += open.chars().count();
+                    continue;
+                }
+                // A line comment takes the rest of its line, so a `/*` after the `#` PHP comments
+                // with opens no block comment that would swallow the rest of the file.
+                let trusted = self.comments.line_anywhere || k == start;
+                if trusted && self.comments.line.iter().any(|prefix| at(k, prefix)) {
+                    break;
+                }
             }
             let c = chars[k];
             k += 1;
@@ -237,7 +288,6 @@ impl Scanner {
                 Some(_) if c == '\\' => escaped = true,
                 Some(q) if c == q => self.in_string = None,
                 Some(_) => {}
-                None if c == '/' && chars.get(k) == Some(&'/') => break,
                 None if matches!(c, '"' | '\'' | '`') => self.in_string = Some(c),
                 None => {}
             }
@@ -252,9 +302,11 @@ impl Scanner {
 }
 
 /// `lines` without their comments (strings kept), for the languages that have a block comment of
-/// their own: a `throw` or `raise` inside one is not a line where the function fails.
+/// their own: a `throw` or `raise` inside one is not a line where the function fails. A language
+/// with none keeps its lines as they are: [`Scanner`] reads the C family's quoting, which a
+/// language it does not scan would lose (Python's triple quotes) for no block comment to find.
 fn outside_block_comments(lang: Lang, lines: &[&str]) -> Vec<String> {
-    if block_comment(lang).is_none() {
+    if comments(lang).block.is_none() {
         return lines.iter().map(|l| (*l).to_string()).collect();
     }
     let mut scan = Scanner::new(lang);
@@ -930,6 +982,66 @@ mod tests {
                 &[("f", 2)]
             ),
             ["f line.ts:3"]
+        );
+    }
+
+    #[test]
+    fn a_block_comment_opener_inside_the_hash_comment_hides_nothing() {
+        // PHP comments a line out with `#` as well as `//`, and `Scanner` broke only on `//`: the
+        // `/*` after the `#` opened a block comment that never closes, so the rest of the file
+        // read as comment, the `throw` below it was no error path, and `gate` passed a port that
+        // unwraps. PowerShell has the same pair, `#` and `<#`.
+        assert_eq!(
+            check(
+                Lang::Php,
+                "hash.php",
+                "<?php\nfunction get_thing(array $xs): int\n{\n    # once /* is not a block start\n    if (count($xs) === 0) {\n        throw new InvalidArgumentException('empty');\n    }\n\n    return count($xs);\n}\n",
+                &[("get_thing", 2)]
+            ),
+            ["get_thing hash.php:6"]
+        );
+        assert_eq!(
+            check(
+                Lang::Powershell,
+                "hash.ps1",
+                "function Get-Thing {\n  # once <# is not a block start\n  if ($xs.Count -eq 0) {\n    throw \"empty\"\n  }\n}\n",
+                &[("Get-Thing", 1)]
+            ),
+            ["Get-Thing hash.ps1:4"]
+        );
+        // Ruby's block comment is `=begin`, so the same line was a `#` comment that opened one.
+        assert_eq!(
+            check(
+                Lang::Ruby,
+                "hash.rb",
+                "def get_thing(xs)\n  # =begin is not a doc here\n  raise ArgumentError, 'empty' if xs.empty?\n  xs.size\nend\n",
+                &[("get_thing", 1)]
+            ),
+            ["get_thing hash.rb:3"]
+        );
+        // A `#` in Ruby's `%w[...]`, which this scanner cannot see, is not a comment: the `raise`
+        // after it on the same line stays an error path.
+        assert_eq!(
+            check(
+                Lang::Ruby,
+                "percent.rb",
+                "def get_thing(xs)\n  names = %w[a#b]; raise ArgumentError, 'empty' if xs.empty?\n  xs.size\nend\n",
+                &[("get_thing", 1)]
+            ),
+            ["get_thing percent.rb:2"]
+        );
+        // A PHP attribute line starts with `#`, so the scanner now drops what follows it. Braces
+        // and `throw` in one sit inside its string, which `body` blanks and `raise_lines` never
+        // read (the line starts with `#`, so `is_comment` skips it): the real `throw` below is
+        // still found.
+        assert_eq!(
+            check(
+                Lang::Php,
+                "attribute.php",
+                "<?php\nfunction get_thing(array $xs): int\n{\n    #[Route('/{id}', methods: ['GET'])]\n    if (count($xs) === 0) {\n        throw new InvalidArgumentException('empty');\n    }\n\n    return count($xs);\n}\n",
+                &[("get_thing", 2)]
+            ),
+            ["get_thing attribute.php:6"]
         );
     }
 

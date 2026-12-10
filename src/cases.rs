@@ -816,6 +816,7 @@ fn write_minimized(
         std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
         crate::recording::rehash_cases(
             crate_dir,
+            text,
             serde_json::json!({ "dropped": dropped.len(), "from": cases }),
         )?;
     }
@@ -1357,9 +1358,15 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join(crate::recording::RECORDED_FROM),
-            serde_json::json!({ "sources": true, "cases": 9, "cases_hash": "x" }).to_string(),
+            serde_json::json!({
+                "sources": true,
+                "cases": 9,
+                "cases_hash": crate::recording::cases_hash(RECORDING, 9),
+            })
+            .to_string(),
         )
         .unwrap();
+        assert_eq!(crate::recording::cases_tampered(&dir), None);
         let dry = minimize(&dir, false).unwrap();
         let untouched = std::fs::read_to_string(dir.join(CASES)).unwrap();
         let wrote = minimize(&dir, true).unwrap();

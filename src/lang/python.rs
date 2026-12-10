@@ -393,9 +393,15 @@ const READ_BY_NAME: &[(&str, &str)] = &[
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
-fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
+/// Only the imports `keep` accepts count; a later binding of a name replaces an earlier one.
+fn import_aliases(
+    root: Node,
+    source: &str,
+    keep: &dyn Fn(Node) -> bool,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
     syntax::walk(root, |node| match node.kind() {
+        "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
                 if child.kind() == "aliased_import"
@@ -449,6 +455,11 @@ fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
         _ => {}
     });
     out
+}
+
+/// The function a node is written inside, if any.
+fn enclosing_function(node: Node) -> Option<Node> {
+    std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
 /// `callee` with its first segment replaced by what that name was imported as.
@@ -525,7 +536,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             .or_default()
             .push(syntax::line(node));
     };
-    let aliases = import_aliases(root, source);
+    let aliases = import_aliases(root, source, &|_| true);
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -1320,10 +1331,11 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
+    let aliases = import_aliases(root, source, &|n| enclosing_function(n).is_none());
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
-        .flat_map(|n| super::effects::python_logger_names(text(n, source)))
+        .flat_map(|n| super::effects::python_logger_names(text(n, source), &aliases))
         .collect();
     let mut functions = Vec::new();
     let mut classes = Vec::new();
@@ -1334,11 +1346,7 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
-                f.warnings = super::effects::port_warnings(
-                    super::Lang::Python,
-                    text(definition, source),
-                    &loggers,
-                );
+                f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
                     .child_by_field_name("return_type")
                     .is_some_and(|t| text(t, source).ends_with("ArgumentParser"));
@@ -1365,6 +1373,73 @@ pub fn exports_in(
         }
     }
     (functions, classes)
+}
+
+/// Port warnings for an exported function. Imports inside it shadow the module's, and a nested
+/// function's own imports apply to its body, so each scope that has imports gets the enclosing
+/// scope's aliases plus its own. Every call is read once, with the innermost such scope's
+/// aliases: a scope is analysed with the nested import-bearing scopes blanked out. One walk of
+/// this subtree, not the whole file.
+fn function_warnings(
+    definition: Node,
+    source: &str,
+    loggers: &[String],
+    module_aliases: &HashMap<String, String>,
+) -> Vec<String> {
+    let mut functions = Vec::new();
+    syntax::walk(definition, |n| {
+        if n.kind() == "function_definition" {
+            functions.push(n);
+        }
+    });
+    // Parents come before their children, so an enclosing scope's aliases are ready.
+    let mut visible: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    let mut scopes = Vec::new();
+    for f in functions {
+        let own = import_aliases(f, source, &|n| enclosing_function(n) == Some(f));
+        let mut aliases = match enclosing_function(f).and_then(|p| visible.get(&p.id())) {
+            Some(outer) if f != definition => outer.clone(),
+            _ => module_aliases.clone(),
+        };
+        let bears = f == definition || !own.is_empty();
+        aliases.extend(own);
+        visible.insert(f.id(), aliases);
+        if bears {
+            scopes.push(f);
+        }
+    }
+    let mut found = [false; 2];
+    for &scope in &scopes {
+        let mut code = text(scope, source).as_bytes().to_vec();
+        for inner in scopes.iter().filter(|i| i.id() != scope.id()) {
+            let (from, to) = (inner.start_byte(), inner.end_byte());
+            if from >= scope.start_byte() && to <= scope.end_byte() {
+                for b in &mut code[from - scope.start_byte()..to - scope.start_byte()] {
+                    if *b != b'\n' {
+                        *b = b' ';
+                    }
+                }
+            }
+        }
+        let code = String::from_utf8(code).unwrap_or_default();
+        for w in super::effects::port_warnings(
+            super::Lang::Python,
+            &code,
+            loggers,
+            &visible[&scope.id()],
+        ) {
+            found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
+        }
+    }
+    // The order `port_warnings` gives.
+    [
+        (found[0], super::effects::PYTHON_WARNS),
+        (found[1], super::effects::LOGS_THROUGH_LOGGING),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, w)| w.to_string())
+    .collect()
 }
 
 /// Dataclasses declared at the top level of a file, as types `record` can build values of:
@@ -3435,5 +3510,75 @@ mod tests {
                 .is_some_and(|b| b.starts_with("reads the environment"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn imported_logging_and_warnings_names_are_ported_with_warnings() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "import logging as lg\nimport warnings as w\n\
+            from logging import info, error as err\nfrom warnings import warn\n\
+            from other import warning\n\n\
+            log = lg.getLogger(__name__)\n\n\
+            def aliased(n: int) -> int:\n    lg.warning('n')\n    return n\n\n\
+            def via_logger(n: int) -> int:\n    log.debug('n')\n    return n\n\n\
+            def by_name(n: int) -> int:\n    info('n')\n    err('n')\n    return n\n\n\
+            def warns_aliased(n: int) -> int:\n    w.warn('old')\n    return n\n\n\
+            def warns_by_name(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def not_logging(n: int) -> int:\n    warning('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in ["aliased", "via_logger", "by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [LOGS_THROUGH_LOGGING], "{name}");
+        }
+        for name in ["warns_aliased", "warns_by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [PYTHON_WARNS], "{name}");
+        }
+        assert!(get("not_logging").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_function_local_import_only_renames_names_inside_that_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\n\n\
+            def module_level(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def local_import(n: int) -> int:\n    from logging import warning as warn\n    warn('n')\n\
+            \n    def inner() -> None:\n        warn('n')\n    return n\n\n\
+            def after(n: int) -> int:\n    warn('old')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("module_level").warnings, [PYTHON_WARNS]);
+        assert_eq!(get("local_import").warnings, [LOGS_THROUGH_LOGGING]);
+        assert_eq!(get("after").warnings, [PYTHON_WARNS]);
+        let nested = "def outer(n: int) -> int:\n    def inner() -> None:\n        \
+            import warnings as w\n        w.warn('old')\n    inner()\n    return n\n";
+        let (fns, _) = exports("conf.py", nested);
+        assert_eq!(fns[0].warnings, [PYTHON_WARNS]);
+    }
+
+    #[test]
+    fn a_nested_import_replaces_the_outer_name_only_inside_the_nested_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\nimport warnings as w\n\n\
+            def a(n: int) -> int:\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    inner()\n    return n\n\n\
+            def b(n: int) -> int:\n    def inner() -> None:\n        import foo as w\n        \
+            w.warn()\n    inner()\n    return n\n\n\
+            def c(n: int) -> int:\n    warn('old')\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("a").warnings, [LOGS_THROUGH_LOGGING]);
+        assert!(get("b").warnings.is_empty());
+        assert_eq!(get("c").warnings, [PYTHON_WARNS, LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn a_commented_out_logging_import_does_not_count() {
+        let source = "# import logging as lg\n'''\nimport warnings as w\n'''\n\n\
+            def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        assert!(fns[0].warnings.is_empty());
     }
 }

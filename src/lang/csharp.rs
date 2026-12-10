@@ -546,7 +546,51 @@ fn namespace_dir(namespace: &str, project: &str) -> String {
     rest.replace('.', "/")
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+/// Every folder's first file, plus the folders each trailing run of path segments names, worked
+/// out once for a run: without it every `using` scans every path of the workspace.
+pub struct FolderIndex<'a> {
+    dirs: super::java::DirIndex<'a>,
+    /// `a/b/c` -> the folders equal to it or ending in `/a/b/c`.
+    by_suffix: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> FolderIndex<'a> {
+    pub fn new(index: &HashMap<&'a str, usize>) -> Self {
+        let dirs = super::java::DirIndex::new(index);
+        let mut by_suffix: HashMap<&str, Vec<&str>> = HashMap::new();
+        for &folder in dirs.0.keys() {
+            let mut suffix = folder;
+            loop {
+                by_suffix.entry(suffix).or_default().push(folder);
+                match suffix.split_once('/') {
+                    Some((_, rest)) => suffix = rest,
+                    None => break,
+                }
+            }
+        }
+        Self { dirs, by_suffix }
+    }
+
+    /// The smallest first file among the folders of `project_dir` equal to `dir` or ending in
+    /// `/dir`.
+    fn find(&self, project_dir: &str, dir: &str) -> Option<usize> {
+        self.by_suffix
+            .get(dir)?
+            .iter()
+            .filter(|folder| {
+                project_dir.is_empty()
+                    || **folder == project_dir
+                    || folder
+                        .strip_prefix(project_dir)
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .map(|folder| self.dirs.0[folder])
+            .min_by_key(|&(f, _)| f)
+            .map(|(_, i)| i)
+    }
+}
+
+pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
     let first = spec.split('.').next().unwrap_or("");
     if first == "System"
         || (first == "Microsoft"
@@ -561,18 +605,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             if dir.is_empty() {
                 continue;
             }
-            let found = index
-                .iter()
-                .filter(|(f, _)| {
-                    let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
-                    (p.dir.is_empty()
-                        || folder == p.dir
-                        || folder.starts_with(&format!("{}/", p.dir)))
-                        && (folder == dir || folder.ends_with(&format!("/{dir}")))
-                })
-                .min_by_key(|(f, _)| **f);
-            if let Some((_, i)) = found {
-                return super::Resolution::File(*i);
+            if let Some(i) = folders.find(&p.dir, &dir) {
+                return super::Resolution::File(i);
             }
         }
     }
@@ -1658,13 +1692,55 @@ mod tests {
         ]);
         // `Acme` must not strip the prefix from `AcmeTools` without a `.` boundary.
         assert!(matches!(
-            resolve("AcmeTools", &index, &ws),
+            resolve("AcmeTools", &ws, &FolderIndex::new(&index)),
             crate::lang::Resolution::File(1)
         ));
         // A source file sitting directly in `p.dir` (`folder == p.dir`) must resolve.
         assert!(matches!(
-            resolve("App.Core", &index, &ws),
+            resolve("App.Core", &ws, &FolderIndex::new(&index)),
             crate::lang::Resolution::File(2)
+        ));
+    }
+
+    #[test]
+    fn resolve_matches_folders_ending_in_the_namespace_dir_and_picks_the_smallest_file() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Acme".into(),
+                dir: "src/Acme".into(),
+                src_root: "src/Acme".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            // Outside the project but sorting before its files: must not win.
+            ("src/Acme.Old/Text/A.cs", 0usize),
+            ("src/Other/Text/A.cs", 6usize),
+            // Inside the project and sorting first, but not named `Text`: must not win.
+            ("src/Acme/MyText/A.cs", 5usize),
+            ("src/Acme/W/text/A.cs", 7usize),
+            ("src/Acme/Y/Text/Z.cs", 1usize),
+            ("src/Acme/X/Text/N.cs", 2usize),
+            ("src/Acme/X/Text/M.cs", 3usize),
+            ("src/Acme/Lib/Json/Only.cs", 4usize),
+        ]);
+        let folders = FolderIndex::new(&index);
+        // Several folders end in `Text`: the smallest file path among them wins.
+        assert!(matches!(
+            resolve("Acme.Text", &ws, &folders),
+            crate::lang::Resolution::File(3)
+        ));
+        // The folder path only has to end in the namespace folder, not equal it.
+        assert!(matches!(
+            resolve("Acme.Json", &ws, &folders),
+            crate::lang::Resolution::File(4)
+        ));
+        assert!(matches!(
+            resolve("Acme.Missing", &ws, &folders),
+            crate::lang::Resolution::External(_)
         ));
     }
 

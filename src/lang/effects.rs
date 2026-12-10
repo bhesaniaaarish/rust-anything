@@ -4,6 +4,7 @@
 //! (through [`crate::bridge::js_only_reason`]), so the three commands cannot disagree.
 
 use super::Lang;
+use std::collections::HashMap;
 
 /// The reason an export that returns nothing stays in the source language.
 pub const RETURNS_NOTHING: &str = "returns nothing: the recording only compares return values, \
@@ -2151,16 +2152,24 @@ const PYTHON_LOG_METHODS: &[&str] = &[
     "log",
 ];
 
-pub fn port_warnings(lang: Lang, code: &str, loggers: &[String]) -> Vec<String> {
+/// `aliases` maps the module's imported names to what they are in their module (`lg` ->
+/// `logging`, `warn` -> `warnings.warn`); the callers without Python imports pass none.
+pub fn port_warnings(
+    lang: Lang,
+    code: &str,
+    loggers: &[String],
+    aliases: &HashMap<String, String>,
+) -> Vec<String> {
     let code = blank(lang, code);
     let calls = |needle: &str| find_all(lang, &code, needle).next().is_some();
     let mut out = Vec::new();
     match lang {
         Lang::Python => {
-            if calls("warnings.warn(") || calls("warnings.warn_explicit(") {
+            let warns = names_of(aliases, "warnings", &["warn", "warn_explicit"]);
+            if warns.iter().any(|n| calls(n)) {
                 out.push(PYTHON_WARNS.to_string());
             }
-            if python_logs(&code, loggers) {
+            if python_logs(&code, loggers, aliases) {
                 out.push(LOGS_THROUGH_LOGGING.to_string());
             }
         }
@@ -2170,7 +2179,29 @@ pub fn port_warnings(lang: Lang, code: &str, loggers: &[String]) -> Vec<String> 
     out
 }
 
-fn python_logs(code: &str, loggers: &[String]) -> bool {
+/// What calls of `module`'s `members` look like in the text: `module.member(` for the module
+/// and every name it was imported as, and `name(` for each member imported by name.
+fn names_of(aliases: &HashMap<String, String>, module: &str, members: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (local, full) in std::iter::once((module, module)).chain(
+        aliases
+            .iter()
+            .map(|(local, full)| (local.as_str(), full.as_str())),
+    ) {
+        if full == module {
+            out.extend(members.iter().map(|m| format!("{local}.{m}(")));
+        } else if let Some(member) = full
+            .strip_prefix(module)
+            .and_then(|rest| rest.strip_prefix('.'))
+            && members.contains(&member)
+        {
+            out.push(format!("{local}("));
+        }
+    }
+    out
+}
+
+fn python_logs(code: &str, loggers: &[String], aliases: &HashMap<String, String>) -> bool {
     let lang = Lang::Python;
     let method_call = |rest: &str| {
         rest.strip_prefix('.').is_some_and(|rest| {
@@ -2179,32 +2210,40 @@ fn python_logs(code: &str, loggers: &[String]) -> bool {
                 .any(|m| rest.strip_prefix(m).and_then(call_args).is_some())
         })
     };
-    let get_logger = ["logging.getLogger(", "getLogger("];
-    let chained = get_logger.iter().any(|needle| {
+    let chained = get_logger_calls(aliases).iter().any(|needle| {
         find_all(lang, code, needle).any(|at| {
             let call = call_text(code, at);
             method_call(code[at + call.len()..].trim_start_matches([' ', '\t']))
         })
     });
     let mut names: Vec<String> = loggers.to_vec();
-    names.extend(python_logger_names(code));
+    names.extend(python_logger_names(code, aliases));
     chained
-        || std::iter::once("logging".to_string())
-            .chain(names)
-            .any(|name| {
-                PYTHON_LOG_METHODS.iter().any(|m| {
-                    find_all(lang, code, &format!("{name}.{m}("))
-                        .next()
-                        .is_some()
-                })
+        || names_of(aliases, "logging", PYTHON_LOG_METHODS)
+            .iter()
+            .any(|needle| find_all(lang, code, needle).next().is_some())
+        || names.iter().any(|name| {
+            PYTHON_LOG_METHODS.iter().any(|m| {
+                find_all(lang, code, &format!("{name}.{m}("))
+                    .next()
+                    .is_some()
             })
+        })
 }
 
-pub fn python_logger_names(code: &str) -> Vec<String> {
+/// The calls that make a logger: `logging.getLogger(` and `getLogger(`, and the same under the
+/// names the module imported them as (`lg.getLogger(`, `from logging import getLogger as gl`).
+fn get_logger_calls(aliases: &HashMap<String, String>) -> Vec<String> {
+    let mut out = names_of(aliases, "logging", &["getLogger"]);
+    out.push("getLogger(".to_string());
+    out
+}
+
+pub fn python_logger_names(code: &str, aliases: &HashMap<String, String>) -> Vec<String> {
     let code = blank(Lang::Python, code);
     let mut names = Vec::new();
-    for needle in ["logging.getLogger(", "getLogger("] {
-        for at in find_all(Lang::Python, &code, needle) {
+    for needle in get_logger_calls(aliases) {
+        for at in find_all(Lang::Python, &code, &needle) {
             let before = code[..at].trim_end_matches([' ', '\t']);
             let Some(target) = before.strip_suffix('=') else {
                 continue;
@@ -4971,8 +5010,125 @@ end
             "def f(x):\n    lg: logging.Logger = getLogger('a')\n    lg.critical('x')\n    return x\n",
         ] {
             assert_eq!(function_reason(Lang::Python, &["x"], code), None, "{code}");
-            assert_eq!(port_warnings(Lang::Python, code, &[]), logs, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Python, code, &[], &HashMap::new()),
+                logs,
+                "{code}"
+            );
         }
+    }
+
+    fn imports(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(local, full)| (local.to_string(), full.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn imported_logging_names_are_logging_calls() {
+        let logs = [LOGS_THROUGH_LOGGING];
+        for (code, aliases) in [
+            ("lg.warning('x')", imports(&[("lg", "logging")])),
+            (
+                "lg.getLogger(__name__).info('x')",
+                imports(&[("lg", "logging")]),
+            ),
+            (
+                "log = lg.getLogger(__name__)\n    log.error('x')",
+                imports(&[("lg", "logging")]),
+            ),
+            ("warning('x')", imports(&[("warning", "logging.warning")])),
+            ("w('x')", imports(&[("w", "logging.info")])),
+            (
+                "gl(__name__).debug('x')",
+                imports(&[("gl", "logging.getLogger")]),
+            ),
+        ] {
+            let code = format!("def f(x):\n    {code}\n    return x\n");
+            assert_eq!(function_reason(Lang::Python, &["x"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Python, &code, &[], &aliases),
+                logs,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn imported_warnings_names_are_warnings_calls() {
+        for (call, aliases) in [
+            ("w.warn('old')", imports(&[("w", "warnings")])),
+            (
+                "w.warn_explicit('old', X, 'f', 1)",
+                imports(&[("w", "warnings")]),
+            ),
+            ("warn('old')", imports(&[("warn", "warnings.warn")])),
+            ("emit('old')", imports(&[("emit", "warnings.warn")])),
+        ] {
+            let code = format!("def f(x):\n    {call}\n    return x\n");
+            assert_eq!(function_reason(Lang::Python, &["x"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Python, &code, &[], &aliases),
+                [PYTHON_WARNS],
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_the_logging_import_is_not_a_logging_call() {
+        let logging = imports(&[
+            ("lg", "logging"),
+            ("info", "logging.info"),
+            ("w", "warnings"),
+        ]);
+        for code in [
+            // not imported from logging or warnings
+            "def f(x):\n    other.warning('x')\n    return x\n",
+            "def f(x):\n    warn('x')\n    return x\n",
+            // a method of something else, or a longer name
+            "def f(x):\n    self.lg.warning('x')\n    return x\n",
+            "def f(x):\n    self.info('x')\n    return x\n",
+            "def f(x):\n    my_info('x')\n    return x\n",
+            "def f(x):\n    w.catch_warnings()\n    return x\n",
+            // commented out or quoted
+            "def f(x):\n    # lg.warning('x')\n    return x\n",
+            "def f(x):\n    return 'info(x) w.warn(x)'\n",
+        ] {
+            assert!(
+                port_warnings(Lang::Python, code, &[], &logging).is_empty(),
+                "{code}"
+            );
+        }
+        // the same names, with no import that gives them the meaning
+        let code = "def f(x):\n    lg.warning('x')\n    info('x')\n    w.warn('x')\n    return x\n";
+        assert!(port_warnings(Lang::Python, code, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_logger_made_through_an_imported_name_is_a_module_logger() {
+        let aliases = imports(&[("lg", "logging"), ("gl", "logging.getLogger")]);
+        let sorted = |code: &str, aliases| {
+            let mut names = python_logger_names(code, aliases);
+            names.sort();
+            names
+        };
+        assert_eq!(
+            sorted(
+                "a = lg.getLogger(__name__)\nb: Logger = gl('b')\nc = other.getLogger('c')\n",
+                &aliases
+            ),
+            ["a", "b"]
+        );
+        // one without the imports is not found, but a plain `getLogger(` is
+        assert_eq!(
+            sorted(
+                "a = lg.getLogger('a')\nb = getLogger('b')\n",
+                &HashMap::new()
+            ),
+            ["b"]
+        );
     }
 
     #[test]
@@ -4980,11 +5136,13 @@ end
         let code = "def via_logger(n):\n    logger.debug('n=%d', n)\n    return n * 2\n";
         assert_eq!(function_reason(Lang::Python, &["n"], code), None);
         assert_eq!(
-            port_warnings(Lang::Python, code, &["logger".to_string()]),
+            port_warnings(Lang::Python, code, &["logger".to_string()], &HashMap::new()),
             [LOGS_THROUGH_LOGGING]
         );
-        assert!(port_warnings(Lang::Python, code, &[]).is_empty());
-        assert!(port_warnings(Lang::Python, code, &["log".to_string()]).is_empty());
+        assert!(port_warnings(Lang::Python, code, &[], &HashMap::new()).is_empty());
+        assert!(
+            port_warnings(Lang::Python, code, &["log".to_string()], &HashMap::new()).is_empty()
+        );
     }
 
     #[test]
@@ -4993,7 +5151,8 @@ end
             python_logger_names(
                 "logger = logging.getLogger(__name__)\n_log: Logger = getLogger('x')\n\
                  self.audit = logging.getLogger('a')\nif x == logging.getLogger('b'): pass\n\
-                 # mine = logging.getLogger('c')\n"
+                 # mine = logging.getLogger('c')\n",
+                &HashMap::new()
             ),
             ["logger", "_log"]
         );
@@ -5008,7 +5167,10 @@ end
             "def f(x):\n    return logging.INFO\n",
             "def f(x):\n    return my_logging.info(x)\n",
         ] {
-            assert!(port_warnings(Lang::Python, code, &[]).is_empty(), "{code}");
+            assert!(
+                port_warnings(Lang::Python, code, &[], &HashMap::new()).is_empty(),
+                "{code}"
+            );
         }
     }
 
@@ -5017,12 +5179,12 @@ end
         let code =
             "def deprecated(n):\n    warnings.warn('old', DeprecationWarning)\n    return n\n";
         assert_eq!(function_reason(Lang::Python, &["n"], code), None);
-        let found = port_warnings(Lang::Python, code, &[]);
+        let found = port_warnings(Lang::Python, code, &[], &HashMap::new());
         assert_eq!(found, [PYTHON_WARNS]);
         assert!(found[0].contains("-W error") && found[0].contains("exception"));
         let both = "def f(n):\n    warnings.warn('old')\n    logging.info('n')\n    return n\n";
         assert_eq!(
-            port_warnings(Lang::Python, both, &[]),
+            port_warnings(Lang::Python, both, &[], &HashMap::new()),
             [PYTHON_WARNS, LOGS_THROUGH_LOGGING]
         );
     }
@@ -5031,14 +5193,15 @@ end
     fn process_emit_warning_is_ported_with_a_warning() {
         let code = "function old(a: number): number {\n  process.emitWarning('old', 'DeprecationWarning');\n  return a;\n}";
         assert_eq!(function_reason(Lang::Ts, &["a"], code), None);
-        let found = port_warnings(Lang::Ts, code, &[]);
+        let found = port_warnings(Lang::Ts, code, &[], &HashMap::new());
         assert_eq!(found, [NODE_EMITS_WARNING]);
         assert!(found[0].contains("--throw-deprecation"));
         assert!(
             port_warnings(
                 Lang::Ts,
                 "function f() { return x.process.emitWarning('a') }",
-                &[]
+                &[],
+                &HashMap::new()
             )
             .is_empty()
         );
@@ -5046,7 +5209,8 @@ end
             port_warnings(
                 Lang::Python,
                 "def f():\n    process.emitWarning('a')\n",
-                &[]
+                &[],
+                &HashMap::new()
             )
             .is_empty()
         );

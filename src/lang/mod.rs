@@ -452,6 +452,7 @@ pub fn resolve(
 pub struct ResolveCache<'a> {
     python: std::cell::OnceCell<python::PathIndex<'a>>,
     java: std::cell::OnceCell<java::DirIndex<'a>>,
+    csharp: std::cell::OnceCell<csharp::FolderIndex<'a>>,
 }
 
 /// [`resolve`] sharing the tables of `cache` with every other call that uses it. Keep one cache
@@ -487,9 +488,18 @@ pub fn resolve_cached<'a>(
             ws,
             cache.java.get_or_init(|| java::DirIndex::new(index)),
         ),
-        Lang::Kotlin => kotlin::resolve(spec, index, ws),
+        Lang::Kotlin => kotlin::resolve(
+            spec,
+            index,
+            ws,
+            cache.java.get_or_init(|| java::DirIndex::new(index)),
+        ),
         Lang::Php => php::resolve(from, spec, index, ws),
-        Lang::Csharp => csharp::resolve(spec, index, ws),
+        Lang::Csharp => csharp::resolve(
+            spec,
+            ws,
+            cache.csharp.get_or_init(|| csharp::FolderIndex::new(index)),
+        ),
         Lang::Powershell => powershell::resolve(from, spec, index, ws),
         Lang::Swift => swift::resolve(spec, index, ws),
         _ => Resolution::Unresolved,

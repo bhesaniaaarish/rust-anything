@@ -572,7 +572,7 @@ fn last_block_owner(text: &str) -> Option<String> {
 }
 
 /// FNV-1a over the first `n` lines of `cases.jsonl`, each with its line end.
-fn cases_hash(text: &str, n: usize) -> String {
+pub(crate) fn cases_hash(text: &str, n: usize) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for line in text.lines().take(n) {
         for b in line.bytes().chain(*b"\n") {
@@ -1397,11 +1397,65 @@ pub struct Verification {
     /// The recording is marked as one made before fingerprints, so the stale and edit checks did
     /// not run.
     pub legacy: bool,
+    #[serde(skip)]
+    pub(crate) minimized: Option<Minimization>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Minimization {
+    pub(crate) from: usize,
+    pub(crate) dropped: usize,
+    pub(crate) recorded_cases: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct MinimizedReceipt {
+    from: usize,
+    dropped: usize,
+    from_hash: String,
+    to_hash: String,
+}
+
+impl MinimizedReceipt {
+    fn matches_current_hash(&self, current_hash: &str) -> bool {
+        !current_hash.is_empty()
+            && self.to_hash == current_hash
+            && self.from_hash.len() == current_hash.len()
+            && !self.from_hash.eq_ignore_ascii_case(current_hash)
+            && self.from_hash.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    }
+}
+
+fn parse_minimized(saved: &serde_json::Value, current_hash: &str) -> Option<Minimization> {
+    let receipt: MinimizedReceipt = serde_json::from_value(saved.get("minimized")?.clone()).ok()?;
+    let recorded_cases = saved
+        .get("cases")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())?;
+    receipt
+        .matches_current_hash(current_hash)
+        .then_some(Minimization {
+            from: receipt.from,
+            dropped: receipt.dropped,
+            recorded_cases,
+        })
 }
 
 impl Verification {
     pub fn ok(&self) -> bool {
         self.problems.is_empty()
+    }
+
+    pub(crate) fn minimized_from(&self, before: usize) -> Option<Minimization> {
+        if !self.ok() || self.legacy {
+            return None;
+        }
+        let min = self.minimized?;
+        if min.from != before || min.dropped == 0 {
+            return None;
+        }
+        let retained = min.from.checked_sub(min.dropped)?;
+        (retained == self.cases && min.recorded_cases == self.cases).then_some(min)
     }
 
     /// The problems as one error text for a command that refuses to go on.
@@ -1629,6 +1683,8 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
                          recording",
                         crate::harness::CASES
                     ));
+                } else {
+                    v.minimized = parse_minimized(saved, hash);
                 }
             }
             if let Some(was) = saved["loosened"].as_object() {
@@ -2281,10 +2337,45 @@ pub fn redact_from(from: &Value) -> Value {
     out
 }
 
+fn verified_prior_lines(saved: &Value, prior: &str) -> Option<usize> {
+    let prior_n = prior.lines().count();
+    let recorded = saved
+        .get("cases")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())?;
+    let stored_hash = saved.get("cases_hash").and_then(Value::as_str)?;
+    (prior_n >= recorded && cases_hash(prior, recorded) == stored_hash).then_some(prior_n)
+}
+
+fn valid_minimize_counts(prior: &str, after_n: usize, note: &Value) -> bool {
+    let before_n = prior.lines().filter(|line| !line.trim().is_empty()).count();
+    let (Some(from), Some(dropped), Ok(before), Ok(after)) = (
+        note.get("from").and_then(Value::as_u64),
+        note.get("dropped").and_then(Value::as_u64),
+        u64::try_from(before_n),
+        u64::try_from(after_n),
+    ) else {
+        return false;
+    };
+    from == before && dropped > 0 && after.checked_add(dropped) == Some(before)
+}
+
+fn verified_minimize_hashes(
+    saved: &Value,
+    prior: &str,
+    cases: &str,
+    after_n: usize,
+    note: &Value,
+) -> Option<(String, String)> {
+    let prior_n = verified_prior_lines(saved, prior)?;
+    valid_minimize_counts(prior, after_n, note)
+        .then(|| (cases_hash(prior, prior_n), cases_hash(cases, after_n)))
+}
+
 /// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
 /// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
 /// hashed stays without a hash.
-pub(crate) fn rehash_cases(crate_dir: &Path, note: Value) -> Result<()> {
+pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(());
@@ -2294,8 +2385,14 @@ pub(crate) fn rehash_cases(crate_dir: &Path, note: Value) -> Result<()> {
     if saved.get("cases_hash").is_some() {
         let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
         let n = cases.lines().count();
-        saved["cases"] = json!(n);
-        saved["cases_hash"] = json!(cases_hash(&cases, n));
+        if let Some((from_hash, to_hash)) =
+            verified_minimize_hashes(&saved, prior, &cases, n, &note)
+        {
+            saved["cases"] = json!(n);
+            saved["cases_hash"] = json!(&to_hash);
+            note["from_hash"] = json!(from_hash);
+            note["to_hash"] = json!(to_hash);
+        }
     }
     saved["minimized"] = note;
     let tmp = crate_dir.join(format!(".{RECORDED_FROM}.{}.tmp", std::process::id()));
@@ -4000,7 +4097,7 @@ mod source_tests {
         assert!(sources_kept(&dir));
         std::fs::write(&cases, "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n").unwrap();
         let edited = cases_tampered(&dir);
-        rehash_cases(&dir, json!({ "dropped": 1 })).unwrap();
+        rehash_cases(&dir, &text, json!({ "dropped": 1, "from": 2 })).unwrap();
         let after = cases_tampered(&dir);
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap())

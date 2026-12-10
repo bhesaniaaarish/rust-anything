@@ -404,7 +404,7 @@ pub fn scan(source: &str) -> FileFacts {
 
 /// The first file (by path) of every folder, worked out once for a run: without it every
 /// `import a.b.*` and every import that names no file scans every path of the workspace.
-pub struct DirIndex<'a>(HashMap<&'a str, (&'a str, usize)>);
+pub struct DirIndex<'a>(pub(super) HashMap<&'a str, (&'a str, usize)>);
 
 impl<'a> DirIndex<'a> {
     pub fn new(index: &HashMap<&'a str, usize>) -> Self {
