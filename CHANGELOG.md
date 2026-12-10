@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A comment inside a Go, PHP, Ruby or C# parameter list is no longer read as a parameter. Go
+  read it as a parameter of an empty type, PHP and Ruby as an unknown parameter kind and C# as
+  `params`, so the function stayed in its language; a C# record or constructor with such a
+  comment was refused too. The PHP and Ruby wrappers leave the comment out of the signature they
+  copy (#2033).
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
