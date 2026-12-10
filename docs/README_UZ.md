@@ -131,6 +131,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Bu isbot emas.** Rust Anything port ishga tushirilgan holatlarda asl dastur bilan bir xil ekanini tekshiradi. [Anneal](https://github.com/google/anneal) esa Rust kodini spetsifikatsiyaga nisbatan isbotlaydi, masalan `unsafe` kodida aniqlanmagan xatti-harakat yo'qligini. `unsafe` saqlagan port ikkalasidan ham foydalana oladi: Anneal o'rnatilgan bo'lsa, `gate` uni ishga tushiradi va `anneal` qatorini chiqaradi.
 
+**Python interpretatorini tanlang.** `RUST_ANYTHING_PYTHON` o'zgaruvchisini virtual muhitingizdagi Python bajariladigan fayliga o'rnating. Python uchun yozib olish, solishtirish, `gate`, build va yoqish shu interpretatordan foydalanadi. `doctor` tanlangan bajariladigan faylni ko'rsatadi. `record --from-tests` da `--` dan keyin bergan test buyrug'ingiz o'zgarishsiz ishlaydi.
+
 **Testlaringiz holatlarga aylanadi.** `record --from-tests -- npx jest` (yoki `pytest`) asl dasturning o'z test to'plamini ishga tushiradi va uning birlikka qilgan har bir chaqiruvini yozib oladi. `--pin-clock` ikkala tomonda ham soat va tasodifiy sonlarni qotiradi, shuning uchun sanaga bog'liq kod ham mos kelishi mumkin.
 
 <p align="center">

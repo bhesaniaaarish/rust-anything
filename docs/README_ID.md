@@ -133,6 +133,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Bukan bukti formal.** Rust Anything memeriksa bahwa port sama dengan program asli pada kasus yang dijalankannya. [Anneal](https://github.com/google/anneal) membuktikan kode Rust terhadap sebuah spesifikasi, misalnya bahwa kode `unsafe` bebas dari undefined behavior. Port yang mempertahankan `unsafe` bisa memakai keduanya: saat Anneal terpasang, `gate` menjalankannya dan mencetak baris `anneal`.
 
+**Pilih interpreter Python.** Setel `RUST_ANYTHING_PYTHON` ke executable Python dari virtual environment Anda. Perekaman, diff, `gate`, build, dan pengaktifan Python memakai interpreter itu. `doctor` menampilkan executable yang dipilih. Untuk `record --from-tests`, perintah tes yang Anda berikan setelah `--` tetap dijalankan apa adanya.
+
 **Tes Anda menjadi kasus.** `record --from-tests -- npx jest` (atau `pytest`) menjalankan suite tes milik versi asli dan merekam setiap panggilan yang dibuatnya ke unit. `--pin-clock` mengunci jam dan angka acak di kedua sisi, sehingga kode yang bergantung pada tanggal bisa cocok.
 
 <p align="center">

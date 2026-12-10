@@ -2035,6 +2035,8 @@ pub fn run(
         let _test_guard = GeneratedTestGuard {
             crate_dir: crate_dir.to_path_buf(),
         };
+        let manifest = Manifest::load(crate_dir)?;
+        let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
         let result_dir = ResultDirGuard::new()?;
         let target = crate::cache::target_for(crate_dir)?;
         let mut cmd = Command::new("cargo");
@@ -2043,6 +2045,9 @@ pub fn run(
             .args(["--test", TEST_NAME])
             .env("CARGO_TARGET_DIR", &target.dir)
             .env(RESULT_DIR_ENV, &result_dir.dir);
+        if let Some(py) = pyo3_python.as_deref() {
+            cmd.env("PYO3_PYTHON", py);
+        }
         let output =
             crate::process::output(&mut cmd, crate::process::BUILD).with_context(|| {
                 format!(

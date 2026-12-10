@@ -106,6 +106,8 @@ Rust is not automatically faster. A small function called across a bridge one ca
 
 **Not a proof.** Rust Anything checks that a port matches the original program on the cases it ran. [Anneal](https://github.com/google/anneal) proves Rust code against a spec, such as `unsafe` code being free of undefined behavior. A port that keeps `unsafe` can have both: when Anneal is installed, `gate` runs it and prints an `anneal` line.
 
+**Choose the Python interpreter.** Set `RUST_ANYTHING_PYTHON` to the Python executable from your virtual environment. Python recording, diffing, gating, building and enabling use that interpreter. `doctor` shows the selected executable. For `record --from-tests`, the test command you pass after `--` still runs as given.
+
 **Your tests become cases.** `record --from-tests -- npx jest` (or `pytest`) runs the original's own suite and records the calls it makes to the unit. `--pin-clock` fixes the clock and random numbers on both sides (TS/JS with the napi bridge, and Python), so date-dependent code can match. Calls whose arguments include a function, a symbol, a cycle or an Error are left out of what `--from-tests` records.
 
 <p align="center">

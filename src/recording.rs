@@ -592,9 +592,19 @@ pub fn runtime_identity(lang: crate::lang::Lang) -> Option<Value> {
     {
         return Some(node);
     }
-    let (program, args) = runtime_program(lang);
+    let (program, args) = runtime_program(lang)?;
     let banner = crate::doctor::probe(&program, args)?;
-    (!banner.is_empty()).then(|| json!({ "program": program, "version": banner }))
+    (!banner.is_empty()).then(|| {
+        let name = if lang == crate::lang::Lang::Python {
+            std::path::Path::new(&program)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| program.to_string_lossy().into_owned())
+        } else {
+            program.to_string_lossy().into_owned()
+        };
+        json!({ "program": name, "version": banner })
+    })
 }
 
 const NODE_IDENTITY: &str = "const v = process.versions; let l = null; try { l = \
@@ -639,11 +649,13 @@ fn locale_of(var: impl Fn(&str) -> Option<String>) -> Value {
 }
 
 /// The program each harness runs the original with, and the arguments that print its version.
-fn runtime_program(lang: crate::lang::Lang) -> (String, &'static [&'static str]) {
+fn runtime_program(
+    lang: crate::lang::Lang,
+) -> Option<(std::ffi::OsString, &'static [&'static str])> {
     use crate::lang::Lang;
-    match lang {
+    Some(match lang {
         Lang::Ts => ("node".into(), &["--version"]),
-        Lang::Python => (crate::harness_py::python().into(), &["--version"]),
+        Lang::Python => (crate::harness_py::python().ok()?, &["--version"]),
         Lang::C => (crate::harness_c::compiler().into(), &["--version"]),
         Lang::Go => ("go".into(), &["version"]),
         Lang::Ruby => ("ruby".into(), &["--version"]),
@@ -651,8 +663,8 @@ fn runtime_program(lang: crate::lang::Lang) -> (String, &'static [&'static str])
         Lang::Php => ("php".into(), &["--version"]),
         Lang::Csharp => ("dotnet".into(), &["--version"]),
         Lang::Powershell => ("pwsh".into(), &["--version"]),
-        Lang::Swift => (crate::harness_swift::swiftc(), &["--version"]),
-    }
+        Lang::Swift => (crate::harness_swift::swiftc().into(), &["--version"]),
+    })
 }
 
 /// The note for a recording made under another runtime than `now`, or `None` when they agree or

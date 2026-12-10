@@ -1239,11 +1239,37 @@ impl Recorded {
                 }
             }
             serde_json::Value::Array(items) => items.iter().for_each(|v| self.add(v)),
-            serde_json::Value::Object(o) => o
-                .iter()
-                .filter(|(k, _)| !matches!(k.as_str(), "error" | "error_type"))
-                .for_each(|(_, v)| self.add(v)),
+            serde_json::Value::Object(o) => self.add_object(o),
             _ => {}
+        }
+    }
+
+    fn add_object(&mut self, map: &serde_json::Map<String, serde_json::Value>) {
+        if Self::is_num_marker(map) {
+            return;
+        }
+        let entries = Self::escaped_object(map).unwrap_or(map);
+        entries
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "error" | "error_type"))
+            .for_each(|(_, v)| self.add(v));
+    }
+
+    fn is_num_marker(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+        map.len() == 1
+            && matches!(
+                map.get("$num").and_then(serde_json::Value::as_str),
+                Some("NaN" | "Infinity" | "-Infinity" | "-0")
+            )
+    }
+
+    fn escaped_object(
+        map: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        if map.len() == 1 {
+            map.get("$object").and_then(serde_json::Value::as_object)
+        } else {
+            None
         }
     }
 }
@@ -2703,8 +2729,10 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let mut cases = None;
     let mut notes = Vec::new();
     let target = crate::cache::target_for(crate_dir)?.dir;
-    let mut checks =
-        crate::batch_check::without_generated_test(crate_dir, || rust_checks(crate_dir, &target));
+    let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
+    let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
+        rust_checks_with_python(crate_dir, &target, pyo3_python.as_deref())
+    });
     checks.extend(lockfile);
     checks.extend(advisories_check(crate_dir));
     checks.push(ported_check(crate_dir));
@@ -4061,12 +4089,23 @@ fn advisories_check(crate_dir: &Path) -> Option<Check> {
 /// The checks that hold for any Rust crate, bindings or not: fmt, clippy (warnings are errors),
 /// cargo test, and `unsafe` only with a `// SAFETY:` comment.
 pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
-    let cargo = |args: &[&str]| -> (bool, String, Option<String>) {
+    rust_checks_with_python(crate_dir, target_dir, None)
+}
+
+fn rust_checks_with_python(
+    crate_dir: &Path,
+    target_dir: &Path,
+    pyo3_python: Option<&std::ffi::OsStr>,
+) -> Vec<Check> {
+    let cargo = |args: &[&str], py: Option<&std::ffi::OsStr>| -> (bool, String, Option<String>) {
         let mut cmd = Command::new("cargo");
         cmd.args(args)
             .arg("--manifest-path")
             .arg(crate_dir.join("Cargo.toml"))
             .env("CARGO_TARGET_DIR", target_dir);
+        if let Some(py) = py {
+            cmd.env("PYO3_PYTHON", py);
+        }
         // Lint arguments go after `--`, so the manifest path must come before them.
         match crate::process::output(&mut cmd, crate::process::BUILD) {
             Ok(o) => (
@@ -4079,7 +4118,7 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
     };
     let mut checks = Vec::new();
 
-    let (ok, out, fix) = cargo(&["fmt", "--check"]);
+    let (ok, out, fix) = cargo(&["fmt", "--check"], None);
     checks.push(Check {
         name: "fmt",
         passed: ok,
@@ -4101,6 +4140,9 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
         .arg(crate_dir.join("Cargo.toml"))
         .args(["--", "-D", "warnings"])
         .env("CARGO_TARGET_DIR", target_dir);
+    if let Some(py) = pyo3_python {
+        clippy.env("PYO3_PYTHON", py);
+    }
     let (ok, out, fix) = match crate::process::output(&mut clippy, crate::process::BUILD) {
         Ok(o) => (
             o.status.success(),
@@ -4116,7 +4158,7 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
         detail: if ok { "no warnings".into() } else { out },
     });
 
-    let (ok, out, fix) = cargo(&["test", "--quiet"]);
+    let (ok, out, fix) = cargo(&["test", "--quiet"], pyo3_python);
     checks.push(Check {
         fix,
         name: "cargo test",
@@ -4813,6 +4855,65 @@ mod tests {
         let check = super::literals_check(&dir, &manifest).unwrap();
         assert!(check.passed, "{check:?}");
         assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn literals_ignore_numeric_codec_words_and_keep_recorded_data() {
+        let dir = crate::app::temp_dir("gate-literal-markers").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("values.py"),
+            "def values():\n    return [float(\"inf\"), float(\"-inf\"), 10 ** 50]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            r#"pub fn encoded() -> [&'static str; 6] {
+    ["Infinity", "-Infinity", "100000000000000000000000000000000000000000000000000",
+     "10000000.0", "assets/example.txt", "2026-12-09"]
+}"#,
+        )
+        .unwrap();
+        let manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": &dir,
+            "unit": "values.py",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": []
+        }))
+        .unwrap();
+        let check = |ok: serde_json::Value| {
+            let case = serde_json::json!({ "fn": "values", "args": [], "ok": ok });
+            std::fs::write(dir.join(CASES), format!("{case}\n")).unwrap();
+            super::literals_check(&dir, &manifest).unwrap()
+        };
+        let tokens = check(serde_json::json!({"nested": [
+            {"$num": "Infinity"}, {"$num": "-Infinity"}
+        ]}));
+        let data = check(serde_json::json!([
+            {"$float": "10000000.0"}, {"$path": "assets/example.txt"}, {"$date": "2026-12-09"}
+        ]));
+        let escaped = check(serde_json::json!([
+            {"$object": {"$num": "Infinity"}},
+            {"$object": {"$num": "-Infinity"}},
+            "100000000000000000000000000000000000000000000000000"
+        ]));
+        let escaped_data = check(serde_json::json!([
+            {"$object": {"$num": {"$num": "Infinity"}}},
+            {"$num": "-Infinity"}
+        ]));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(tokens.detail, "no recorded values written into the port");
+        assert!(!data.passed, "{data:?}");
+        assert!(data.detail.contains("assets/example.txt"), "{data:?}");
+        assert!(!escaped.passed, "{escaped:?}");
+        assert!(escaped.detail.contains("\"Infinity\""), "{escaped:?}");
+        assert_eq!(
+            escaped_data.detail,
+            "no recorded values written into the port"
+        );
     }
 
     #[test]

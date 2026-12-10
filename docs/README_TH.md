@@ -133,6 +133,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **ไม่ใช่การพิสูจน์** Rust Anything ตรวจว่า port ตรงกับโปรแกรมต้นฉบับในเคสที่รันแล้ว ส่วน [Anneal](https://github.com/google/anneal) พิสูจน์โค้ด Rust เทียบกับ spec เช่น โค้ด `unsafe` ไม่มี undefined behavior port ที่ยังมี `unsafe` ใช้ได้ทั้งสองอย่าง: เมื่อติดตั้ง Anneal แล้ว `gate` จะรันมันและพิมพ์บรรทัด `anneal`
 
+**เลือก Python interpreter** ตั้ง `RUST_ANYTHING_PYTHON` เป็นไฟล์ executable ของ Python ใน virtual environment ของคุณ การบันทึก, diff, `gate`, build และการเปิดใช้สำหรับ Python จะใช้ interpreter นั้น `doctor` แสดง executable ที่เลือก สำหรับ `record --from-tests` คำสั่งทดสอบที่ส่งหลัง `--` ยังรันตามที่ให้ไว้
+
 **เทสต์ของคุณกลายเป็นเคส** `record --from-tests -- npx jest` (หรือ `pytest`) รันชุดเทสต์ของต้นฉบับเอง และบันทึกทุกการเรียกที่ชุดเทสต์ทำกับยูนิต `--pin-clock` ตรึงนาฬิกาและตัวเลขสุ่มทั้งสองฝั่ง โค้ดที่ขึ้นกับวันที่จึงตรงกันได้
 
 <p align="center">

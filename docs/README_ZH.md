@@ -168,6 +168,8 @@ Rust 并不自动更快。一个小函数如果每次都要跨桥接调用一次
 
 **这不是证明。** Rust Anything 检查 port 在它运行过的用例上与原始程序一致。[Anneal](https://github.com/google/anneal) 则依据规格证明 Rust 代码，例如 `unsafe` 代码没有未定义行为。保留 `unsafe` 的 port 可以两者兼得：安装了 Anneal 时，`gate` 会运行它并打印一行 `anneal`。
 
+**选择 Python 解释器。** 将 `RUST_ANYTHING_PYTHON` 设为虚拟环境中的 Python 可执行文件。Python 的录制、比对、`gate`、构建和启用都会使用该解释器。`doctor` 会显示选定的可执行文件。对于 `record --from-tests`，你在 `--` 之后传入的测试命令仍按原样运行。
+
 **你的测试变成用例。** `record --from-tests -- npx jest`（或 `pytest`）运行原始代码自带的测试套件，并录制它对该单元的每一次调用。`--pin-clock` 在两边固定时钟和随机数（TS/JS 走 napi 桥接，以及 Python），让依赖日期的代码也能匹配。参数里含函数、symbol、循环引用、RegExp 或 Error 的调用，不会被 `--from-tests` 录制。
 
 <p align="center">

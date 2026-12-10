@@ -119,6 +119,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Hindi ito proof.** Sinusuri ng Rust Anything na tugma ang port sa orihinal na programa sa mga case na pinatakbo nito. Ang [Anneal](https://github.com/google/anneal) naman ay nagpapatunay ng Rust code laban sa isang spec, gaya ng walang undefined behavior ang `unsafe` code. Puwedeng magkaroon ng dalawa ang port na may `unsafe`: kapag naka-install ang Anneal, pinapatakbo ito ng `gate` at nagpi-print ng linyang `anneal`.
 
+**Piliin ang Python interpreter.** Itakda ang `RUST_ANYTHING_PYTHON` sa Python executable ng iyong virtual environment. Iyon ang interpreter na gagamitin sa pag-record, pag-diff, `gate`, pag-build at pag-enable ng Python. Ipinapakita ng `doctor` ang napiling executable. Sa `record --from-tests`, tumatakbo pa rin nang ayon sa ibinigay mo ang test command pagkatapos ng `--`.
+
 **Nagiging test cases ang sarili mong tests.** Pinapatakbo ng `record --from-tests -- npx jest` (o `pytest`) ang test suite ng original at nire-record ang mga tawag nito sa unit. Puwedeng gamitin ang `--pin-clock` para pareho ang oras at random values sa magkabilang panig.
 
 **Buong app: CLI at servers.** Nire-record ng `app record` ang CLI (exit code, stdout, stderr at mga file na isinulat) o, gamit ang `--http`, ang mga sagot ng server sa bawat request. Gumagawa ang `app front-door` ng `rust/app`, isang Rust binary na hahawak sa entry point at magpapasa sa original ng mga bahaging hindi pa naipo-port. Isa-isang inililipat ng `app wire` ang mga unit. Kailangang manatiling 100% ang `app replay` habang bumababa sa zero ang fallback rate. Iniiwan ng `app lift` ang isang purong Rust app.

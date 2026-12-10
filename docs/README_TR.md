@@ -131,6 +131,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Bir ispat değil.** Rust Anything, bir port'un çalıştırdığı vakalarda orijinal programla aynı davrandığını kontrol eder. [Anneal](https://github.com/google/anneal) ise Rust kodunu bir spesifikasyona karşı ispatlar, örneğin `unsafe` kodunun tanımsız davranıştan arınmış olduğunu. `unsafe` tutan bir port ikisine birden sahip olabilir: Anneal kuruluysa `gate` onu çalıştırır ve bir `anneal` satırı yazdırır.
 
+**Python yorumlayıcısını seçin.** `RUST_ANYTHING_PYTHON` değişkenini sanal ortamınızdaki Python çalıştırılabilir dosyasına ayarlayın. Python için kayıt, diff, `gate`, build ve enable bu yorumlayıcıyı kullanır. `doctor` seçilen çalıştırılabilir dosyayı gösterir. `record --from-tests` için `--` sonrasında verdiğiniz test komutu olduğu gibi çalışır.
+
 **Testleriniz vakaya dönüşür.** `record --from-tests -- npx jest` (ya da `pytest`) orijinalin kendi test takımını çalıştırır ve birime yaptığı her çağrıyı kaydeder. `--pin-clock` iki tarafta da saati ve rastgele sayıları sabitler, böylece tarihe bağlı kod da eşleşebilir.
 
 <p align="center">

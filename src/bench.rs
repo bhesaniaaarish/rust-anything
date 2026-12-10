@@ -509,6 +509,7 @@ fn port_alone_locked(
     let out = work.join("bench-port.json");
     let _ = std::fs::remove_file(&out);
     let target = crate::cache::target_for(crate_dir)?;
+    let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
     let cargo = |extra: &[&str]| {
         let mut cmd = Command::new("cargo");
         cmd.args(["test", "--release", "--manifest-path"])
@@ -518,6 +519,9 @@ fn port_alone_locked(
             .env("CARGO_TARGET_DIR", &target.dir)
             .env("RUST_ANYTHING_BENCH_OUT", &out)
             .env("RUST_ANYTHING_BENCH_MIN_MS", min_ms.to_string());
+        if let Some(py) = pyo3_python.as_deref() {
+            cmd.env("PYO3_PYTHON", py);
+        }
         if count_mode == Counting::Feature {
             cmd.arg("--no-default-features");
         }

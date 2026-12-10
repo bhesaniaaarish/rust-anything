@@ -83,8 +83,34 @@ pub(crate) fn unsupported_shadow_advice(crate_dir: &Path, manifest: &Manifest) -
 
 /// The environment variable that names the file a TS or Python shadow appends each mismatching
 /// call to, one JSON line in `record --inputs` format with what each side gave. `fuzz --journal`
-/// reads it back.
+/// reads it back. Only calls of functions are journaled: a class method or constructor
+/// (`Counter.add`, `Counter constructor`) is reported on stderr but never written to the file,
+/// since a journal line holds one call and a class mismatch depends on the calls before it.
 pub const JOURNAL_ENV: &str = "RUST_ANYTHING_SHADOW_JOURNAL";
+
+/// What `shadow` tells the user about the journal of a TS or Python shadow that exports
+/// `exports` (as [`ShadowOutcome::exports`] lists them: classes are `class <Name>`). A unit of
+/// classes only has nothing to journal, so it gets no command that could never produce a case.
+pub fn journal_notes(exports: &[String], fuzz_path: &str) -> Vec<String> {
+    let classes = exports.iter().any(|e| e.starts_with("class "));
+    let functions = exports.iter().any(|e| !e.starts_with("class "));
+    let mut notes = Vec::new();
+    if functions {
+        notes.push(format!(
+            "{JOURNAL_ENV}=<file> appends each mismatching call to <file>; `rust-anything fuzz {fuzz_path} --journal <file> --keep` turns the ones that reproduce into cases."
+        ));
+    }
+    if classes {
+        notes.push(if functions {
+            "Mismatches in a class method or constructor are printed but not journaled.".to_string()
+        } else {
+            format!(
+                "{JOURNAL_ENV} journals function calls only, and this unit exports only classes: their mismatches are printed but not journaled."
+            )
+        });
+    }
+    notes
+}
 
 /// How a TS or Python shadow mirrors calls: which, how many and until when.
 #[derive(Debug, Default, Clone)]
@@ -389,6 +415,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          }}\n\
          // {journal_env} names a file each mismatching call is appended to, in `record --inputs`\n\
          // format: `rust-anything fuzz --journal` turns the ones that reproduce into cases.\n\
+         // Only function calls are journaled; a class method or constructor mismatch is reported only.\n\
          const journalPath: string = (globalThis as any).process?.env?.{journal_env} ?? ''\n\
          function journal(name: string, input: unknown, m: Mismatch): void {{\n\
          \x20 if (!journalPath || name.includes('.') || name.includes(' ')) return\n\
@@ -809,6 +836,7 @@ fn shadow_python(
          def _compares(name):\n    if name in _SIDE_EFFECTS or not _live():\n        return False\n    return _SAMPLE >= 1 or random.random() < _SAMPLE\n\n\n\
          # {journal_env} names a file each mismatching call is appended to, in `record --inputs`\n\
          # format: `rust-anything fuzz --journal` turns the ones that reproduce into cases.\n\
+         # Only function calls are journaled; a class method or constructor mismatch is reported only.\n\
          _JOURNAL = os.environ.get(\"{journal_env}\") or None\n_journal_lock = threading.Lock()\n\n\n\
          def _journal(name, args, kwargs, expected, actual):\n    if not _JOURNAL or \".\" in name or \" \" in name:\n        return\n\
          \x20   entry = {{\"fn\": name, \"args\": args, \"expected\": expected, \"actual\": actual, \"at\": time.strftime(\"%Y-%m-%dT%H:%M:%SZ\", time.gmtime())}}\n\
@@ -1602,5 +1630,23 @@ mod tests {
         assert_eq!(out["native"], serde_json::json!([]), "{out}");
         assert!(!journal.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_journal_hint_is_given_only_where_a_function_can_fill_the_journal() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let both = super::journal_notes(&names(&["sign", "class Counter"]), "rust/lib-rs");
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both[0].contains("fuzz rust/lib-rs --journal <file> --keep"));
+        assert!(
+            both[1].contains("class method or constructor") && both[1].contains("not journaled")
+        );
+        let functions = super::journal_notes(&names(&["sign"]), "rust/lib-rs");
+        assert_eq!(functions.len(), 1);
+        assert!(functions[0].contains("--journal"));
+        let classes = super::journal_notes(&names(&["class Counter"]), "rust/lib-rs");
+        assert_eq!(classes.len(), 1, "{classes:?}");
+        assert!(!classes[0].contains("--journal") && classes[0].contains("only classes"));
+        assert!(super::journal_notes(&[], "rust/lib-rs").is_empty());
     }
 }

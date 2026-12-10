@@ -370,8 +370,10 @@ rust-anything fuzz rust/slug-rs --journal /var/tmp/slug-mismatches.jsonl --keep
 - `--until` stops comparing after that UTC day, so a forgotten shadow stops costing calls.
 - `--side-effects` names exports or classes that write, send or charge: the original runs alone
   for them and the port is never called, so nothing happens twice.
-- With `RUST_ANYTHING_SHADOW_JOURNAL` set, each mismatching call is appended to that file in
-  `record --inputs` format. It holds real inputs: keep it where such data may be kept.
+- With `RUST_ANYTHING_SHADOW_JOURNAL` set, each mismatching function call is appended to that file
+  in `record --inputs` format. It holds real inputs: keep it where such data may be kept. A
+  mismatch in a class method or constructor is printed but not journaled, so a unit that exports
+  only classes gets no journal.
 - `fuzz --journal` replays those calls: each runs twice through the original and is compared only
   when both answers agree, and `--keep` appends the ones the port still gets wrong to
   `cases.jsonl`, each with the journal file and line in its `from`.

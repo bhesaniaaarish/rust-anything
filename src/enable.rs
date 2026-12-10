@@ -369,15 +369,7 @@ fn probe(manifest: &Manifest, crate_dir: &Path, names: &[String]) -> Result<()> 
         }
         Lang::Python => {
             let (package_dir, lib) = crate::harness_py::package(crate_dir, manifest);
-            let python = if Command::new("python3")
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                "python3"
-            } else {
-                "python"
-            };
+            let python = crate::harness_py::python()?;
             let mut cmd = Command::new(python);
             cmd.args(["-c", PYTHON_PROBE])
                 .arg(&package_dir)
@@ -817,6 +809,31 @@ fn powershell_block(manifest: &Manifest, crate_dir: &Path, dir: &Path, switch: &
     )
 }
 
+/// Where a Python file's module guard is: the byte offset of the line that holds the first
+/// top-level `if __name__ == "__main__":`, read from the syntax tree.
+///
+/// The guard is a statement, not a line of text. `analyze` reads it from this same tree
+/// ([`crate::lang::python::exports`]), so a docstring that spells the guard out is not a script
+/// there. Read as two spelled-out line prefixes instead, `enable` disagreed with `analyze`: the
+/// block went inside the docstring, and after the guard when it was written without spaces
+/// around `==` or the other way round — so the script ran its body first, every caller kept
+/// running the original, and `enable` still said the unit was on.
+fn python_main_guard(text: &str) -> Option<usize> {
+    let Some(tree) = crate::lang::python::parse(text) else {
+        // The grammar did not load, so there is no tree to read the guard from: the lines spelled
+        // out below are the degraded answer, and the one that matched a docstring.
+        return line_starts(text).find(|&i| {
+            let line = &text[i..];
+            line.starts_with("if __name__ == \"__main__\"")
+                || line.starts_with("if __name__ == '__main__'")
+        });
+    };
+    let guard = crate::lang::syntax::named_children(tree.root_node())
+        .into_iter()
+        .find(|statement| crate::lang::python::is_main_guard(*statement, text))?;
+    Some(text[..guard.start_byte()].rfind('\n').map_or(0, |i| i + 1))
+}
+
 /// Puts the block on its own lines: Python before a top-level `if __name__ == "__main__":`
 /// (else at the end, after every `def`), JS after a shebang and `"use strict"`, where hoisted
 /// function declarations can already be rebound.
@@ -824,13 +841,7 @@ fn insert(text: &str, block: &str, lang: Lang) -> String {
     let at = if lang == Lang::Powershell {
         crate::lang::powershell::after_functions(text).unwrap_or(text.len())
     } else if lang == Lang::Python {
-        line_starts(text)
-            .find(|&i| {
-                let line = &text[i..];
-                line.starts_with("if __name__ == \"__main__\"")
-                    || line.starts_with("if __name__ == '__main__'")
-            })
-            .unwrap_or(text.len())
+        python_main_guard(text).unwrap_or(text.len())
     } else {
         line_starts(text)
             .find(|&i| {
@@ -1218,5 +1229,51 @@ mod tests {
         let (start, _) = tags("fuzzy-rs", false);
         assert_eq!(find_block(&format!("{start}\nx = 1\n"), "fuzzy-rs"), None);
         assert_eq!(find_block("x = 1\n", "fuzzy-rs"), None);
+    }
+
+    /// The guard is a statement in the syntax tree, not a line of text: written without spaces
+    /// around `==` it is the same guard, and Python runs the body of that guard as the script.
+    #[test]
+    fn python_goes_before_a_main_guard_written_without_spaces() {
+        let text = "def f(a):\n    return a\n\nif __name__==\"__main__\":\n    print(f(1))\n";
+        let on = insert(text, BLOCK, Lang::Python);
+        assert!(
+            on.find("x = 1").unwrap() < on.find("if __name__").unwrap(),
+            "the block lands after the guard, so the script runs the original:\n{on}"
+        );
+        assert_eq!(remove(&on, "fuzzy-rs").unwrap(), text);
+    }
+
+    /// A docstring that spells the guard out is a string, not the module's main guard: the block
+    /// inserted there is text inside the string, never runs, and `enable` says the unit is on.
+    #[test]
+    fn python_does_not_put_the_block_inside_a_docstring_that_names_the_guard() {
+        let text = "\"\"\"Runs as a script:\nif __name__ == \"__main__\":\n    print(f()) \"\"\"\n\n\ndef f(a):\n    return a\n";
+        let on = insert(text, BLOCK, Lang::Python);
+        assert!(
+            on.starts_with(text),
+            "the block is inside the docstring, so it never runs:\n{on}"
+        );
+        assert_eq!(remove(&on, "fuzzy-rs").unwrap(), text);
+    }
+
+    #[test]
+    fn python_goes_at_the_end_when_the_only_guard_like_if_is_not_the_guard() {
+        let text = "if not (__name__ == \"__main__\"):\n    pass\n\n\ndef f(a):\n    return a\n";
+        let on = insert(text, BLOCK, Lang::Python);
+        assert!(on.starts_with(text), "{on}");
+        assert_eq!(remove(&on, "fuzzy-rs").unwrap(), text);
+    }
+
+    /// The guard the other way round is the same guard.
+    #[test]
+    fn python_goes_before_a_main_guard_that_compares_the_other_way() {
+        let text = "def f(a):\n    return a\n\nif '__main__' == __name__:\n    print(f(1))\n";
+        let on = insert(text, BLOCK, Lang::Python);
+        assert!(
+            on.find("x = 1").unwrap() < on.find("if '__main__'").unwrap(),
+            "the block lands after the guard, so the script runs the original:\n{on}"
+        );
+        assert_eq!(remove(&on, "fuzzy-rs").unwrap(), text);
     }
 }

@@ -93,8 +93,9 @@ Run discovery as its own lane, apart from fixing the failing cases:
 - `shadow` runs a unit's original and port side by side in the app, and `app shadow --keep`
   saves each live request a server's build answered differently as an input for `app record`.
   A TS/JS or Python shadow can compare a sample of calls until a given day, skip exports with side
-  effects, and journal each mismatch (`RUST_ANYTHING_SHADOW_JOURNAL`); `fuzz --journal <file>
-  --keep` turns the journaled calls that reproduce into recorded cases.
+  effects, and journal each mismatching function call (`RUST_ANYTHING_SHADOW_JOURNAL`; a class
+  mismatch is printed, not journaled); `fuzz --journal <file> --keep` turns the journaled calls
+  that reproduce into recorded cases.
 - A front door run with `RUST_ANYTHING_FALLBACK_JOURNAL` set logs every command or request it
   handed to the original; `obligations fallbacks --inputs` turns the unexplained ones into inputs.
 

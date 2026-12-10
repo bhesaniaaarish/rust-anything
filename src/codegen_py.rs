@@ -1285,7 +1285,7 @@ def _enc(v):
     return {"$repr": repr(v)}
 
 
-def _dec(v):
+def _dec(v, hashable=False):
     if isinstance(v, list):
         return [_dec(x) for x in v]
     if not isinstance(v, dict):
@@ -1299,13 +1299,14 @@ def _dec(v):
         if key == "$int":
             return int(inner)
         if key == "$tuple":
-            return tuple(_dec(x) for x in inner)
+            return tuple(_dec(x, hashable) for x in inner)
         if key == "$set":
-            return {_dec(x) for x in inner}
+            items = (_dec(x, True) for x in inner)
+            return frozenset(items) if hashable else set(items)
         if key == "$bytes":
             return bytes(inner)
         if key == "$dict":
-            return {_dec(k): _dec(x) for k, x in inner}
+            return {_dec(k, True): _dec(x) for k, x in inner}
         if key == "$object" and isinstance(inner, dict):
             return {k: _dec(x) for k, x in inner.items()}
     return {k: _dec(x) for k, x in v.items()}
@@ -1979,7 +1980,7 @@ macro_rules! tuples {
 tuples!((A 0, B 1), (A 0, B 1, C 2), (A 0, B 1, C 2, D 3));
 
 /// A tuple element, converted as `PyTuple::new` fills the tuple.
-struct Item<'a>(&'a Value);
+struct Item<'a>(&'a Value, bool);
 
 impl<'py> IntoPyObject<'py> for Item<'_> {
     type Target = PyAny;
@@ -1987,7 +1988,7 @@ impl<'py> IntoPyObject<'py> for Item<'_> {
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_py(py, self.0).map(|o| o.into_bound(py))
+        to_py_with(py, self.0, self.1).map(|o| o.into_bound(py))
     }
 }
 
@@ -2006,7 +2007,11 @@ impl<'py> IntoPyObject<'py> for Owned {
 
 /// A JSON value as a Python object; markers become the Python types they stand for.
 pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
-    let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py(py, x)).collect() };
+    to_py_with(py, v, false)
+}
+
+fn to_py_with(py: Python<'_>, v: &Value, hashable: bool) -> PyResult<Py<PyAny>> {
+    let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py_with(py, x, false)).collect() };
     Ok(match v {
         Value::Null => py.None(),
         Value::Bool(b) => PyBool::new(py, *b).to_owned().into_any().unbind(),
@@ -2021,7 +2026,7 @@ pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
         Value::Array(items) => PyList::new(py, list(items)?)?.into_any().unbind(),
         Value::Object(o) if o.len() == 1 => {
             let (key, inner) = o.iter().next().expect("one entry");
-            entry(py, key, inner)?
+            entry(py, key, inner, hashable)?
         }
         Value::Object(o) => {
             let dict = PyDict::new(py);
@@ -2034,12 +2039,18 @@ pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
 }
 
 /// A one-entry object: a marker's Python value, or a dict with that entry.
-fn entry(py: Python<'_>, key: &str, inner: &Value) -> PyResult<Py<PyAny>> {
-    let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py(py, x)).collect() };
+fn entry(py: Python<'_>, key: &str, inner: &Value, hashable: bool) -> PyResult<Py<PyAny>> {
     let items = || inner.as_array().map(Vec::as_slice).unwrap_or_default();
     Ok(match key {
-        "$tuple" => PyTuple::new(py, items().iter().map(Item))?.into_any().unbind(),
-        "$set" => PySet::new(py, list(items())?)?.into_any().unbind(),
+        "$tuple" => PyTuple::new(py, items().iter().map(|x| Item(x, hashable)))?.into_any().unbind(),
+        "$set" => {
+            let values: PyResult<Vec<Py<PyAny>>> = items().iter().map(|x| to_py_with(py, x, true)).collect();
+            if hashable {
+                PyFrozenSet::new(py, values?)?.into_any().unbind()
+            } else {
+                PySet::new(py, values?)?.into_any().unbind()
+            }
+        }
         "$bytes" => {
             let bytes: Vec<u8> = items().iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
             PyBytes::new(py, &bytes).into_any().unbind()
@@ -2066,7 +2077,7 @@ fn entry(py: Python<'_>, key: &str, inner: &Value) -> PyResult<Py<PyAny>> {
             let dict = PyDict::new(py);
             for pair in items() {
                 if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
-                    dict.set_item(to_py(py, k)?, to_py(py, v)?)?;
+                    dict.set_item(to_py_with(py, k, true)?, to_py(py, v)?)?;
                 }
             }
             dict.into_any().unbind()
@@ -2137,7 +2148,7 @@ pub fn into_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
                     }
                     dict.into_any().unbind()
                 }
-                (marker, inner) if marker.starts_with('$') => entry(py, marker, &inner)?,
+                (marker, inner) if marker.starts_with('$') => entry(py, marker, &inner, false)?,
                 (_, inner) => {
                     let dict = PyDict::new(py);
                     dict.set_item(&key, into_py(py, inner)?)?;
@@ -2338,6 +2349,36 @@ mod tests {
         assert_eq!(
             markers,
             marker_names(PYCONV_RS, "const MARKERS: &[&str] = &[", "];")
+        );
+    }
+
+    #[test]
+    fn as_json_codec_decodes_sets_as_frozen_only_in_hashable_positions() {
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let script = format!(
+            "{CODEC_PY}\n\
+             nested = _dec({{'$set': [{{'$set': ['a']}}]}})\n\
+             assert nested == {{frozenset({{'a'}})}}\n\
+             assert type(nested) is set\n\
+             assert isinstance(next(iter(nested)), frozenset)\n\
+             keyed = _dec({{'$dict': [[{{'$set': ['a']}}, 'value']]}})\n\
+             assert keyed == {{frozenset({{'a'}}): 'value'}}\n"
+        );
+        let output = std::process::Command::new("python3")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "python3: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 

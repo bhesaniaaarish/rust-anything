@@ -910,7 +910,8 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
                 "def set_name(name: str) -> dict:\n    return {\"$set\": {\"name\": name}}\n\n\n\
                  def pair(a: int, b: int) -> dict:\n    return {\"$tuple\": [a, b]}\n\n\n\
                  def kind(doc: dict) -> str:\n    return type(doc).__name__\n\n\n\
-                 def wrap(doc: dict) -> dict:\n    return doc\n",
+                 def wrap(doc: dict) -> dict:\n    return doc\n\n\n\
+                 def frozen(doc):\n    return doc\n",
             ),
         ],
     );
@@ -936,7 +937,9 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
          {\"fn\": \"pair\", \"args\": [1, 2]}\n\
          {\"fn\": \"kind\", \"args\": [{\"$object\": {\"$set\": {\"a\": 1}}}]}\n\
          {\"fn\": \"kind\", \"args\": [{\"$set\": [1]}]}\n\
-         {\"fn\": \"wrap\", \"args\": [{\"x\": {\"$tuple\": [1, 2]}}]}\n",
+         {\"fn\": \"kind\", \"args\": [{\"$set\": [{\"$tuple\": [\"k\", {\"$set\": [\"a\"]}]}]}]}\n\
+         {\"fn\": \"wrap\", \"args\": [{\"x\": {\"$tuple\": [1, 2]}}]}\n\
+         {\"fn\": \"frozen\", \"args\": [{\"$set\": [{\"$tuple\": [\"k\", {\"$set\": [\"a\"]}]}]}]}\n",
     )
     .unwrap();
     harness::record(&RecordOptions {
@@ -955,7 +958,9 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
         r#"{"fn": "pair", "args": [1, 2], "ok": {"$object": {"$tuple": [1, 2]}}"#,
         r#"{"fn": "kind", "args": [{"$object": {"$set": {"a": 1}}}], "ok": "dict""#,
         r#"{"fn": "kind", "args": [{"$set": [1]}], "ok": "set""#,
+        r#"{"fn": "kind", "args": [{"$set": [{"$tuple": ["k", {"$set": ["a"]}]}]}], "ok": "set""#,
         r#"{"fn": "wrap", "args": [{"x": {"$tuple": [1, 2]}}], "ok": {"x": {"$tuple": [1, 2]}}"#,
+        r#"{"fn": "frozen", "args": [{"$set": [{"$tuple": ["k", {"$set": ["a"]}]}]}], "ok": {"$set": [{"$tuple": ["k", {"$set": ["a"]}]}]}"#,
     ] {
         assert!(cases.contains(line), "{line}\n{cases}");
     }
@@ -1005,6 +1010,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
         ),
         ("kind", kind),
         ("wrap", wrap),
+        ("frozen", "Ok(doc)"),
     ]);
     assert_eq!(
         (outcome.failed, outcome.passed),
@@ -1021,7 +1027,12 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
              assert m.pair(1, 2) == {'$tuple': [1, 2]}, m.pair(1, 2)\n\
              assert m.kind({'$set': {'a': 1}}) == 'dict'\n\
              assert m.kind({1}) == 'set'\n\
-             assert m.wrap({'x': (1, 2)}) == {'x': (1, 2)}, m.wrap({'x': (1, 2)})\n",
+             nested = {('k', frozenset({'a'}))}\n\
+             assert m.kind(nested) == 'set'\n\
+             assert m.wrap({'x': (1, 2)}) == {'x': (1, 2)}, m.wrap({'x': (1, 2)})\n\
+             decoded = m.frozen(nested)\n\
+             assert type(decoded) is set, type(decoded)\n\
+             assert isinstance(next(iter(decoded))[1], frozenset), type(next(iter(decoded))[1])\n",
         ])
         .output()
         .unwrap();
@@ -1038,6 +1049,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
         ("pair", "Ok(serde_json::json!({\"$tuple\": [a, b]}))"),
         ("kind", kind),
         ("wrap", wrap),
+        ("frozen", "Ok(doc)"),
     ]);
     let failed: Vec<&str> = outcome
         .mismatches

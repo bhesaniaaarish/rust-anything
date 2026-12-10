@@ -560,7 +560,7 @@ fn runtime_fix(r: &Runtime, status: Status, platform: Platform) -> Option<String
 }
 
 /// The program's banner (stdout, else stderr), or `None` when it did not run.
-pub(crate) fn probe(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn probe(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String> {
     let out =
         crate::process::output(Command::new(program).args(args), crate::process::QUICK).ok()?;
     if !out.success() {
@@ -824,6 +824,9 @@ fn php_ffi_fix(platform: Platform) -> &'static str {
 }
 
 fn runtime(r: &Runtime) -> Check {
+    if r.name == "python3" {
+        return python_runtime(r);
+    }
     let banner = probe(r.program, r.args);
     let version = banner.as_deref().and_then(if r.java {
         parse_java_version
@@ -834,6 +837,40 @@ fn runtime(r: &Runtime) -> Check {
         .then(|| php_modules(r.program))
         .flatten();
     runtime_check(r, banner.as_deref(), modules.as_deref(), Platform::HERE)
+}
+
+fn python_runtime(r: &Runtime) -> Check {
+    let program = match crate::harness_py::python() {
+        Ok(program) => program,
+        Err(err) => {
+            let mut check = runtime_check(r, None, None, Platform::HERE);
+            check.detail = format!("{err:#}");
+            check.fix = Some(format!(
+                "unset {} or set it to a working Python executable",
+                crate::harness_py::PYTHON_ENV
+            ));
+            return check;
+        }
+    };
+    let banner = probe(&program, r.args);
+    let mut check = runtime_check(r, banner.as_deref(), None, Platform::HERE);
+    if check.status != Status::Ok && std::env::var_os(crate::harness_py::PYTHON_ENV).is_some() {
+        check.fix = Some(format!(
+            "point {} at a newer Python executable, or unset it",
+            crate::harness_py::PYTHON_ENV
+        ));
+    }
+    let path = std::path::Path::new(&program);
+    let resolved = (!path.is_absolute())
+        .then(|| program.to_str().and_then(which))
+        .flatten();
+    let chosen = resolved.as_deref().unwrap_or(path).display().to_string();
+    if check.detail.is_empty() {
+        check.detail = chosen;
+    } else {
+        check.detail = format!("{} ({chosen})", check.detail);
+    }
+    check
 }
 
 fn runtime_check(

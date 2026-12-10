@@ -3444,6 +3444,15 @@ fn args_for(
         {
             literal.push(args.len());
             args.push(shaped(&literals, types, rng, 0));
+        } else if let Some(ints) = p
+            .native_type
+            .as_deref()
+            .and_then(crate::lang::python::literal_ints)
+            && rng.below(100) >= 15
+        {
+            // A Python `Literal[1, 2, 3]` is `int`: draw its own values, as for string literals.
+            literal.push(args.len());
+            args.push(json!(ints[rng.below(ints.len())]));
         } else {
             args.push(value(&t, rng));
         }
@@ -6072,6 +6081,29 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             })
             .count();
         assert!((70..100).contains(&hits), "{hits}");
+    }
+
+    #[test]
+    fn generates_the_values_of_a_python_int_literal() {
+        let params = vec![crate::ts::exports::Param {
+            name: "level".into(),
+            ts_type: "int".into(),
+            native_type: Some("Literal[1, 2, 3]".into()),
+            ..Default::default()
+        }];
+        let mut rng = Rng::new(7);
+        let drawn: Vec<Value> = (0..100)
+            .map(|_| args_for(&params, &[], &mut rng)[0].clone())
+            .collect();
+        for v in [1, 2, 3] {
+            assert!(drawn.contains(&json!(v)), "{v} never drawn: {drawn:?}");
+        }
+        let hits = drawn
+            .iter()
+            .filter(|v| [json!(1), json!(2), json!(3)].contains(v))
+            .count();
+        assert!((70..=100).contains(&hits), "{hits}");
+        assert!(drawn.iter().all(|v| v.is_i64()), "{drawn:?}");
     }
 
     #[test]

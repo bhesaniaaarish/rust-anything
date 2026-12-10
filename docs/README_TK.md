@@ -131,6 +131,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Bu subutnama däl.** Rust Anything port-yň işleden ýagdaýlarynda asyl programma bilen gabat gelýändigini barlaýar. [Anneal](https://github.com/google/anneal) bolsa Rust koduny spesifikasiýa garşy subut edýär, meselem `unsafe` kodunda kesgitlenmedik häsiýetiň ýokdugyny. `unsafe` saklaýan port ikisinden hem peýdalanyp biler: Anneal gurnalan bolsa, `gate` ony işledýär we `anneal` setirini çap edýär.
 
+**Python interpretatoryny saýlaň.** `RUST_ANYTHING_PYTHON` üýtgeýänini wirtual gurşawyňyzdaky Python ýerine ýetiriji faýlyna goýuň. Python üçin ýazgy, deňeşdirme, `gate`, build we işjeňleşdirme şol interpretatory ulanýar. `doctor` saýlanan ýerine ýetiriji faýly görkezýär. `record --from-tests` üçin `--` soňra berýän test buýrugyňyz bolşy ýaly işleýär.
+
 **Testleriňiz ýagdaýlara öwrülýär.** `record --from-tests -- npx jest` (ýa-da `pytest`) asyl programmanyň öz test toplumyny işledýär we onuň birlige edýän her çagyryşyny ýazga alýar. `--pin-clock` iki tarapda hem sagady we tötänleýin sanlary berkidýär, şonuň üçin senä bagly kod hem gabat gelip biler.
 
 <p align="center">

@@ -50,7 +50,7 @@ rust-anything shadow <crate> --sample 0.05 --until 2026-12-31 --side-effects sen
 
 ## From a mismatch to a recorded case
 
-Set `RUST_ANYTHING_SHADOW_JOURNAL=<file>` where the app runs, and the shadow appends each mismatching call to that file in `record --inputs` format. The journal holds real inputs: keep it where such data may be kept. Then:
+Set `RUST_ANYTHING_SHADOW_JOURNAL=<file>` where the app runs, and the shadow appends each mismatching function call to that file in `record --inputs` format. A mismatch in a class method or constructor is printed but not journaled, so a unit that exports only classes gets no journal. The journal holds real inputs: keep it where such data may be kept. Then:
 
 ```sh
 rust-anything fuzz <crate> --journal <file> --keep

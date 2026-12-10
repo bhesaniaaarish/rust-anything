@@ -131,6 +131,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **증명은 아닙니다.** Rust Anything은 실행한 케이스에서 port가 원본 프로그램과 일치하는지 확인합니다. [Anneal](https://github.com/google/anneal)는 Rust 코드를 명세에 대해 증명합니다. 예를 들어 `unsafe` 코드에 정의되지 않은 동작이 없다는 것입니다. `unsafe`를 유지하는 port는 둘 다 쓸 수 있습니다. Anneal이 설치되어 있으면 `gate`가 실행하고 `anneal` 줄을 출력합니다.
 
+**Python 인터프리터를 고르세요.** `RUST_ANYTHING_PYTHON`을 가상 환경의 Python 실행 파일로 설정하세요. Python의 기록, diff, `gate`, 빌드, 활성화가 그 인터프리터를 씁니다. `doctor`는 선택된 실행 파일을 보여 줍니다. `record --from-tests`에서는 `--` 뒤에 넘긴 테스트 명령이 그대로 실행됩니다.
+
 **여러분의 테스트가 케이스가 됩니다.** `record --from-tests -- npx jest`(또는 `pytest`)는 원본 자체의 테스트 스위트를 실행하고, 그것이 유닛에 하는 모든 호출을 기록합니다. `--pin-clock`은 양쪽의 시계와 난수를 고정하므로, 날짜에 의존하는 코드도 일치할 수 있습니다.
 
 <p align="center">

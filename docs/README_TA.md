@@ -135,6 +135,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **இது நிரூபணம் அல்ல.** Rust Anything, தான் இயக்கிய cases-இல் port மூல நிரலுடன் பொருந்துகிறதா என்று சரிபார்க்கிறது. [Anneal](https://github.com/google/anneal) Rust குறியீட்டை ஒரு spec-க்கு எதிராக நிரூபிக்கிறது, உதாரணமாக `unsafe` குறியீட்டில் undefined behavior இல்லை என்பதை. `unsafe`-ஐ வைத்திருக்கும் port இரண்டையும் பெறலாம்: Anneal நிறுவப்பட்டிருந்தால், `gate` அதை இயக்கி ஒரு `anneal` வரியை அச்சிடுகிறது.
 
+**Python interpreter-ஐத் தேர்ந்தெடுக்கவும்.** `RUST_ANYTHING_PYTHON`-ஐ உங்கள் virtual environment-இன் Python executable-க்கு அமைக்கவும். Python-இன் recording, diff, `gate`, build மற்றும் enable அந்த interpreter-ஐப் பயன்படுத்துகின்றன. `doctor` தேர்ந்தெடுக்கப்பட்ட executable-ஐக் காட்டுகிறது. `record --from-tests`-இல், `--`-க்குப் பின் நீங்கள் தரும் test command அப்படியே இயங்குகிறது.
+
 **உங்க tests cases-ஆ மாறும்.** `record --from-tests -- npx jest` (இல்ல `pytest`) original-ஓட சொந்த test suite-ஐ run பண்ணி, அது unit-க்கு பண்ற ஒவ்வொரு call-ஐயும் record பண்ணும். `--pin-clock` ரெண்டு பக்கமும் clock-ஐயும் random numbers-ஐயும் fix பண்ணும், அதனால date-dependent code-உம் match ஆகும்.
 
 <p align="center">

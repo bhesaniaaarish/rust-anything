@@ -171,11 +171,7 @@ fn from_import(stmt: Node, source: &str) -> (String, Vec<(String, bool)>, bool) 
 /// `if __name__ == "__main__":` (in both orders): what this block binds is the program, not an
 /// API.
 fn is_main_guard(node: Node, source: &str) -> bool {
-    node.kind() == "if_statement"
-        && node.child_by_field_name("condition").is_some_and(|c| {
-            let c = text(c, source).replace(' ', "").replace('\'', "\"");
-            c == "__name__==\"__main__\"" || c == "\"__main__\"==__name__"
-        })
+    crate::lang::python::is_main_guard(node, source)
 }
 
 fn definition_of(node: Node) -> Node {

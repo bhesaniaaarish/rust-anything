@@ -67,9 +67,10 @@ and every one of them failed for a reason that had nothing to do with the port.
 - `shadow` does this for a unit inside the app: the caller gets the original's result, and the
   Rust result is compared. For TS/JS and Python, `--sample` compares a share of calls, `--until`
   stops comparing after a day, and `--side-effects` keeps the port away from exports that write,
-  send or charge. `RUST_ANYTHING_SHADOW_JOURNAL=<file>` logs each mismatching call, and
+  send or charge. `RUST_ANYTHING_SHADOW_JOURNAL=<file>` logs each mismatching function call, and
   `fuzz --journal <file> --keep` keeps the ones the original answers the same twice and the port
-  gets wrong as recorded cases.
+  gets wrong as recorded cases. A mismatch in a class method or constructor is printed but not
+  journaled.
 - `app shadow` does it for a server: a proxy answers each client from the original, sends the
   same request to the build afterwards, compares the answers, and logs each mismatch to
   `rust/app-cases/shadow/mismatches.jsonl`. The build's outbound HTTP and mail go to local sinks,

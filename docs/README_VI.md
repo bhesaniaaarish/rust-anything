@@ -131,6 +131,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Không phải là chứng minh.** Rust Anything kiểm tra rằng port khớp với chương trình gốc trên các trường hợp nó đã chạy. [Anneal](https://github.com/google/anneal) chứng minh mã Rust theo một đặc tả, ví dụ mã `unsafe` không có hành vi không xác định. Một port giữ lại `unsafe` có thể có cả hai: khi Anneal được cài, `gate` chạy nó và in ra một dòng `anneal`.
 
+**Chọn trình thông dịch Python.** Đặt `RUST_ANYTHING_PYTHON` thành tệp thực thi Python trong môi trường ảo của bạn. Việc ghi, so sánh, `gate`, build và bật cho Python dùng trình thông dịch đó. `doctor` hiển thị tệp thực thi đã chọn. Với `record --from-tests`, lệnh kiểm thử bạn truyền sau `--` vẫn chạy như đã cho.
+
 **Test của bạn trở thành case.** `record --from-tests -- npx jest` (hoặc `pytest`) chạy bộ test của chính bản gốc và ghi lại mọi lời gọi mà nó thực hiện tới unit. `--pin-clock` cố định đồng hồ và số ngẫu nhiên ở cả hai phía, nên code phụ thuộc vào ngày tháng cũng có thể khớp.
 
 <p align="center">

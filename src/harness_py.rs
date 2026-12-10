@@ -12,16 +12,106 @@ use crate::harness::{BenchRow, CASES, DiffOutcome};
 
 const WORK_DIR: &str = ".rust-anything";
 
-pub(crate) fn python() -> &'static str {
-    if Command::new("python3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
-        "python3"
-    } else {
-        "python"
+/// Environment variable overriding the Python interpreter executable.
+pub(crate) const PYTHON_ENV: &str = "RUST_ANYTHING_PYTHON";
+
+/// Returns the validated Python interpreter configured via `RUST_ANYTHING_PYTHON`, if set.
+pub(crate) fn python_override() -> Result<Option<std::ffi::OsString>> {
+    let Some(raw) = std::env::var_os(PYTHON_ENV) else {
+        return Ok(None);
+    };
+    if raw.is_empty() || raw.to_str().is_some_and(|value| value.trim().is_empty()) {
+        bail!(
+            "{PYTHON_ENV} is empty (configured: {:?}); set it to a valid Python executable",
+            raw
+        );
     }
+    let resolved = resolve_override_path(&raw)?;
+    validate_python_override(Path::new(&raw), Path::new(&resolved))?;
+    Ok(Some(resolved))
+}
+
+/// Selects the Python interpreter from `RUST_ANYTHING_PYTHON` or implicit discovery.
+pub(crate) fn python() -> Result<std::ffi::OsString> {
+    if let Some(configured) = python_override()? {
+        return Ok(configured);
+    }
+    let mut command = Command::new("python3");
+    command.arg("--version");
+    if crate::process::output(&mut command, crate::process::QUICK)
+        .is_ok_and(|output| output.success())
+    {
+        Ok(std::ffi::OsString::from("python3"))
+    } else {
+        Ok(std::ffi::OsString::from("python"))
+    }
+}
+
+fn resolve_override_path(raw: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+    let path = Path::new(raw);
+    if path.is_absolute() || is_bare_command(path) {
+        return Ok(raw.to_os_string());
+    }
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(err) => bail!(
+            "{PYTHON_ENV}={} could not be resolved against current directory: {err:#}",
+            path.display()
+        ),
+    };
+    Ok(cwd.join(path).into_os_string())
+}
+
+fn is_bare_command(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == path.as_os_str()
+    )
+}
+
+fn validate_python_override(configured: &Path, resolved: &Path) -> Result<()> {
+    let mut command = Command::new(resolved);
+    command.arg("--version");
+    let output = match crate::process::output(&mut command, crate::process::QUICK) {
+        Ok(output) => output,
+        Err(err) => bail!(
+            "{PYTHON_ENV}={} failed `--version`: {err:#}",
+            configured.display()
+        ),
+    };
+    if output.success() {
+        return Ok(());
+    }
+    let stderr = output.stderr_text();
+    let stdout = output.stdout_text();
+    match version_failure_detail(stderr.trim(), stdout.trim()) {
+        Some(detail) => bail!(
+            "{PYTHON_ENV}={} failed `--version` with unsuccessful exit status: {detail}",
+            configured.display()
+        ),
+        None => bail!(
+            "{PYTHON_ENV}={} failed `--version` with unsuccessful exit status",
+            configured.display()
+        ),
+    }
+}
+
+fn version_failure_detail<'a>(stderr: &'a str, stdout: &'a str) -> Option<&'a str> {
+    if !stderr.is_empty() {
+        Some(stderr)
+    } else if !stdout.is_empty() {
+        Some(stdout)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn pyo3_python(kind: crate::bridge::Kind) -> Result<Option<std::ffi::OsString>> {
+    if kind == crate::bridge::Kind::Pyo3 {
+        return python_override();
+    }
+    Ok(None)
 }
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -110,7 +200,7 @@ pub fn record(crate_dir: &Path, cases: &[Value], sandbox: Option<&Path>) -> Resu
         "python",
         sandbox,
         |inputs, part| {
-            let mut cmd = Command::new(python());
+            let mut cmd = Command::new(python()?);
             cmd.arg(&driver)
                 .arg("record")
                 .arg(inputs)
@@ -136,6 +226,9 @@ pub fn build(crate_dir: &Path, manifest: &Manifest) -> Result<PathBuf> {
     cmd.args(["build", "--release", "--manifest-path"])
         .arg(crate_dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target);
+    if let Some(python) = python_override()? {
+        cmd.env("PYO3_PYTHON", python);
+    }
     let output = cmd
         .output()
         .map_err(|e| crate::process::spawn_error(&cmd, "cargo build", e))?;
@@ -199,7 +292,7 @@ pub fn diff(crate_dir: &Path, manifest: &Manifest, ignore_key_order: bool) -> Re
     let (dir, name) = package(crate_dir, manifest);
     let out = crate::harness::fresh_result(crate_dir, "diff")?;
     let sources = source_files(crate_dir, manifest, "diff-sources")?;
-    let mut cmd = Command::new(python());
+    let mut cmd = Command::new(python()?);
     cmd.arg(&driver)
         .arg("diff")
         .arg(&cases)
@@ -256,7 +349,7 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
     let modules_path = RunFile::new(crate_dir, "bench-modules", "json")?;
     std::fs::write(&modules_path.0, serde_json::to_string(&modules)?)?;
     let out = RunFile(crate::harness::fresh_result(crate_dir, "bench")?);
-    let mut cmd = Command::new(python());
+    let mut cmd = Command::new(python()?);
     crate::enable::original_only(&mut cmd, manifest);
     run(cmd
         .arg(&driver)
@@ -410,7 +503,7 @@ def standard_value(v, stack):
     return None
 
 
-def dec(v):
+def dec(v, hashable=False):
     if isinstance(v, list):
         return [dec(x) for x in v]
     if not isinstance(v, dict):
@@ -426,9 +519,10 @@ def dec(v):
         if key == "$int":
             return int(inner)
         if key == "$tuple":
-            return tuple(dec(x) for x in inner)
+            return tuple(dec(x, hashable) for x in inner)
         if key == "$set":
-            return {dec(x) for x in inner}
+            items = (dec(x, True) for x in inner)
+            return frozenset(items) if hashable else set(items)
         if key == "$bytes":
             return bytes(inner)
         if key == "$path":
@@ -436,7 +530,7 @@ def dec(v):
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
         if key == "$dict":
-            return {dec(k): dec(x) for k, x in inner}
+            return {dec(k, True): dec(x) for k, x in inner}
         if key == "$object" and isinstance(inner, dict):
             return {k: dec(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
@@ -446,7 +540,23 @@ def dec(v):
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
         cls = dataclass_named(v["$object"])
         if cls is not None:
-            return cls(**{k: dec(x) for k, x in v["attrs"].items()})
+            hashed = set()
+            hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
+            params = getattr(hash_owner, "__dataclass_params__", None)
+            generated_hash = (
+                hash_owner is not object
+                and hash_owner.__dict__["__hash__"] is not None
+                and params is not None
+                and (params.unsafe_hash or params.eq and params.frozen)
+            )
+            if hashable and generated_hash:
+                # A frozen eq dataclass with a custom __hash__ is indistinguishable here.
+                hashed = {
+                    field.name
+                    for field in dataclasses.fields(hash_owner)
+                    if field.hash is True or field.hash is None and field.compare
+                }
+            return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
     return {k: dec(x) for k, x in v.items()}
 
 
@@ -1142,7 +1252,7 @@ mod tests {
     /// agree with any error).
     #[test]
     fn the_driver_records_values_by_value_and_compares_error_types() {
-        if !Command::new(python())
+        if !Command::new(python().unwrap())
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success())
@@ -1156,6 +1266,7 @@ mod tests {
         std::fs::write(&driver, DRIVER_PY).unwrap();
         let script = r#"
 import sys, importlib.util, json, decimal, datetime, fractions, io, types, uuid
+from dataclasses import dataclass, field
 spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -1192,6 +1303,66 @@ out["surrogate_pair_of_code_points_marker"] = m.enc(pair) == {"$codepoints": [0x
 out["surrogate_pair_of_code_points_decodes"] = m.dec(m.enc(pair)) == pair and m.dec(m.enc(astral)) == astral
 out["surrogate_codepoints_out_of_range_stays_dict"] = m.dec({"$codepoints": [0x110000]}) == {"$codepoints": [0x110000]}
 out["surrogate_dict_key"] = surr_dict == {"$dict": [[encoded, encoded]]} and m.dec(surr_dict) == {surr: surr}
+nested_frozen = frozenset({("k", frozenset({"a"}))})
+decoded_frozen = m.dec(m.enc(nested_frozen))
+out["nested_frozenset_round_trip"] = decoded_frozen == nested_frozen
+out["nested_set_element_is_frozenset"] = isinstance(next(iter(decoded_frozen))[1], frozenset)
+out["set_dict_key"] = m.dec({"$dict": [[{"$set": ["a"]}, "value"]]}) == {frozenset({"a"}): "value"}
+out["top_level_set_is_mutable"] = type(m.dec({"$set": ["a"]})) is set
+out["old_nested_set_recording"] = m.dec({"$set": [{"$set": ["a"]}]}) == {frozenset({"a"})}
+@dataclass(frozen=True)
+class P:
+    tags: frozenset
+frozen_objects = {P(frozenset({"a"}))}
+out["frozen_dataclass_in_set"] = m.dec(m.enc(frozen_objects)) == frozen_objects
+@dataclass(frozen=True)
+class Base:
+    tags: frozenset
+@dataclass(frozen=True, eq=False)
+class Child(Base):
+    pass
+inherited_objects = {Child(frozenset({"a"}))}
+inherited = next(iter(m.dec(m.enc(inherited_objects))))
+out["inherited_hash_dataclass_field_is_frozenset"] = type(inherited.tags) is frozenset
+@dataclass(frozen=True)
+class Mixed:
+    key: frozenset
+    tags: set = field(compare=False, hash=False)
+mixed = next(iter(m.dec(m.enc({Mixed(frozenset({"a"}), {"tag"})}))))
+out["hashed_dataclass_field_is_frozenset"] = type(mixed.key) is frozenset
+out["hash_excluded_dataclass_field_is_mutable"] = type(mixed.tags) is set
+@dataclass(eq=False)
+class Identity:
+    tags: set
+identity = next(iter(m.dec(m.enc({Identity({"tag"})}))))
+out["identity_hashed_dataclass_field_is_mutable"] = type(identity.tags) is set
+@dataclass(frozen=True)
+class CustomHash:
+    tags: set
+    def __hash__(self):
+        return 0
+custom_hash = next(iter(m.dec(m.enc({CustomHash({"tag"})}))))
+out["custom_hash_compare_field_is_frozenset"] = type(custom_hash.tags) is frozenset
+@dataclass(frozen=True)
+class Guarded:
+    tags: frozenset
+    def __post_init__(self):
+        if type(self.tags) is not frozenset:
+            raise TypeError("tags must be frozenset")
+guarded_objects = {Guarded(frozenset({"a"}))}
+guarded_decoded = m.dec(m.enc(guarded_objects))
+out["guarded_dataclass_in_set"] = guarded_decoded == guarded_objects
+counted_constructions = 0
+@dataclass(frozen=True)
+class Counted:
+    tags: frozenset
+    def __post_init__(self):
+        global counted_constructions
+        counted_constructions += 1
+counted_objects = {Counted(frozenset({"a"}))}
+counted_constructions = 0
+m.dec(m.enc(counted_objects))
+out["dataclass_constructed_once"] = counted_constructions == 1
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))
@@ -1221,7 +1392,7 @@ both = m.run_case(module, {"fn": "both", "args": []})
 out["stdout_and_return_surrogates"] = both["ok"] == {"$utf16": [0xD800]} and both["fx"]["stdout"] == "\ufffd"
 print(json.dumps(out))
 "#;
-        let output = Command::new(python())
+        let output = Command::new(python().unwrap())
             .arg("-c")
             .arg(script)
             .arg(&driver)
@@ -1239,7 +1410,7 @@ print(json.dumps(out))
 
     #[test]
     fn a_state_snapshot_reads_storage_without_running_the_class() {
-        if !Command::new(python())
+        if !Command::new(python().unwrap())
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success())
@@ -1282,7 +1453,7 @@ out = {
 }
 print(json.dumps(out))
 "#;
-        let output = Command::new(python())
+        let output = Command::new(python().unwrap())
             .arg("-c")
             .arg(script)
             .arg(&driver)

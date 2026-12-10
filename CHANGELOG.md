@@ -7,6 +7,10 @@
   `params`, so the function stayed in its language; a C# record or constructor with such a
   comment was refused too. The PHP and Ruby wrappers leave the comment out of the signature they
   copy (#2033).
+- `shadow` now says that a class method or constructor mismatch is printed but not journaled, and a
+  unit that exports only classes no longer gets the `fuzz --journal` hint it could never use. The
+  `shadow` output, the MCP `shadow` description, the generated modules' comments, the Shadow page,
+  `docs/rollout.md` and `docs/whole-apps.md` state the limit (#2031).
 - `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
   (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
   `.h` headers, and the C adapter failed on almost every file and planned around the errors
@@ -24,6 +28,9 @@
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
+- Python reads a set or frozenset nested in a set, in a tuple inside a set, or used as a dict key
+  back as a frozenset, so `record`, `diff` and `bench` no longer stop with `unhashable type: 'set'`
+  (#2066). A top-level set keeps its type.
 - `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
   binary or with digit separators as the same value written into the port, including uppercase
   radix prefixes and operands after Python `//`, and preserves unary signs after keywords such
@@ -42,6 +49,8 @@
   `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
+- `RUST_ANYTHING_PYTHON` selects the interpreter for Python ports. `doctor` reports which
+  executable will run (#2069).
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
@@ -804,6 +813,7 @@
   `app lift` said "run `app record` first", with no folder, and `app wire` said to run
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
+- Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
 - `gate-settings.json` accepts class names in performance budgets and checks the saved class
   benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
 

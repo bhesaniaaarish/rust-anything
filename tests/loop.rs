@@ -2011,6 +2011,298 @@ fn error_checks(dir: &Path, fails: &str) -> Vec<rust_anything::gate::Check> {
 }
 
 #[test]
+fn python_record_and_doctor_use_the_configured_runtime() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-python-selector-{}",
+        std::process::id()
+    )));
+    let root_path: &Path = &root;
+    let venv = root_path.join("selected python env");
+    let venv_status = Command::new(python)
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&venv)
+        .current_dir(root_path)
+        .status()
+        .unwrap();
+    assert!(venv_status.success(), "venv creation failed");
+    let rel_py = if cfg!(windows) {
+        Path::new("Scripts").join("python.exe")
+    } else {
+        Path::new("bin").join("python3")
+    };
+    let selected = venv.join(&rel_py);
+    let install_status = Command::new(&selected)
+        .args(["-c", "import pathlib, sysconfig; p = pathlib.Path(sysconfig.get_path('purelib')); p.mkdir(parents=True, exist_ok=True); (p / 'selected_env_only_mod.py').write_text('VALUE = 431', encoding='utf-8')"])
+        .current_dir(root_path)
+        .status()
+        .unwrap();
+    assert!(install_status.success(), "purelib install failed");
+    std::fs::write(
+        root_path.join("a.py"),
+        "def value() -> int:\n    from selected_env_only_mod import VALUE\n    return VALUE\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        root_path.join("pyproject.toml"),
+        "[project]\nname = \"python-selector-test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], selected: &Path| {
+        common::cli()
+            .args(args)
+            .env("RUST_ANYTHING_PYTHON", selected)
+            .current_dir(root_path)
+            .output()
+            .unwrap()
+    };
+    let bridge = run(&["bridge", ".", "a.py", "--out", "port"], &selected);
+    assert!(
+        bridge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bridge.stderr)
+    );
+    let args = ["record", "port", "--count", "1"];
+    let recorded = run(&args, &selected);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let cases = std::fs::read_to_string(root_path.join("port/cases.jsonl")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(cases.trim()).unwrap();
+    assert_eq!(row["ok"], 431, "{row}");
+
+    let doctor = run(&["doctor", "--json"], &selected);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let python = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "python3")
+        .unwrap();
+    assert_eq!(python["status"], "ok", "{python}");
+    assert!(
+        python["detail"]
+            .as_str()
+            .unwrap()
+            .contains(selected.to_string_lossy().as_ref()),
+        "{python}"
+    );
+
+    let invalid = run(&args, &root_path.join("missing-python"));
+    let diagnostic = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        !invalid.status.success() && diagnostic.contains("RUST_ANYTHING_PYTHON"),
+        "{diagnostic}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn python_gate_uses_the_selected_pyo3_interpreter() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(python) = common::python() else {
+        return;
+    };
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_dir = std::env::temp_dir();
+    let base_dir = if temp_dir.is_absolute() {
+        temp_dir
+    } else {
+        std::env::current_dir().unwrap().join(temp_dir)
+    };
+    let root = common::Scratch::new(base_dir.join(format!(
+        "rust-anything-python-gate-pyo3-{}-{unique}",
+        std::process::id()
+    )));
+    let root_path: &Path = &root;
+    let venv = root_path.join("selected-python-env");
+    let venv_status = Command::new(python)
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&venv)
+        .current_dir(root_path)
+        .status()
+        .unwrap();
+    assert!(venv_status.success(), "venv creation failed");
+    let selected = venv.join("bin").join("python3");
+    assert!(
+        selected.is_file(),
+        "venv python missing at {}",
+        selected.display()
+    );
+    assert!(
+        selected.is_absolute(),
+        "venv python path must be absolute: {}",
+        selected.display()
+    );
+
+    std::fs::write(
+        root_path.join("a.py"),
+        "def value() -> int:\n    return 431\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root_path.join("pyproject.toml"),
+        "[project]\nname = \"python-gate-test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        common::cli()
+            .args(args)
+            .env("RUST_ANYTHING_PYTHON", &selected)
+            .current_dir(root_path)
+            .output()
+            .unwrap()
+    };
+
+    let bridge = run(&["bridge", ".", "a.py", "--out", "port"]);
+    assert!(
+        bridge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bridge.stderr)
+    );
+    let recorded = run(&["record", "port", "--count", "1"]);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let shadow = run(&["shadow", "port"]);
+    assert!(
+        shadow.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shadow.stderr)
+    );
+
+    std::fs::write(
+        root_path.join("port").join("src").join("port.rs"),
+        "#![forbid(unsafe_code)]\n\npub fn value() -> Result<i64, String> {\n    Ok(431)\n}\n",
+    )
+    .unwrap();
+
+    let unmodified_path = std::env::var_os("PATH").unwrap_or_default();
+    let real_cargo = std::env::split_paths(&unmodified_path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| {
+            let candidate = dir.join("cargo");
+            if candidate.is_absolute() {
+                candidate
+            } else {
+                std::env::current_dir().unwrap().join(candidate)
+            }
+        })
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+        .expect("real cargo executable not found in PATH");
+
+    let shim_dir = root_path.join("cargo-shim-bin");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    let shim_path = shim_dir.join("cargo");
+    let trace_path = root_path.join("cargo-env-trace.tsv");
+    let shim_script = concat!(
+        "#!/bin/sh\n",
+        "printf '%s\\t%s\\n' \"${1:-}\" \"${PYO3_PYTHON:-}\" >> \"$CARGO_SHIM_TRACE\"\n",
+        "exec \"$CARGO_SHIM_REAL\" \"$@\"\n",
+    );
+    std::fs::write(&shim_path, shim_script).unwrap();
+    std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let gate_path =
+        std::env::join_paths(std::iter::once(shim_dir).chain(
+            std::env::split_paths(&unmodified_path).filter(|dir| !dir.as_os_str().is_empty()),
+        ))
+        .unwrap();
+
+    let gate = common::cli()
+        .args(["gate", "port", "--json"])
+        .env_remove("PYO3_PYTHON")
+        .env("RUST_ANYTHING_PYTHON", &selected)
+        .env("PATH", &gate_path)
+        .env("CARGO_SHIM_TRACE", &trace_path)
+        .env("CARGO_SHIM_REAL", &real_cargo)
+        .current_dir(root_path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&gate.stdout);
+    let stderr = String::from_utf8_lossy(&gate.stderr);
+    assert!(
+        gate.status.success(),
+        "gate failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&gate.stdout).unwrap();
+    let checks = report["checks"].as_array().unwrap();
+    assert!(!checks.is_empty(), "{report}");
+    for check in checks {
+        let detail = check["detail"].as_str().unwrap_or("");
+        assert_eq!(
+            check["passed"].as_bool(),
+            Some(true),
+            "check failed: {check} ({detail})"
+        );
+    }
+    for required in ["clippy", "test", "build", "behavior"] {
+        let check = checks
+            .iter()
+            .find(|check| {
+                check["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_ascii_lowercase().contains(required))
+            })
+            .unwrap_or_else(|| panic!("missing {required} check in {report}"));
+        let detail = check["detail"].as_str().unwrap_or("");
+        assert_eq!(check["passed"].as_bool(), Some(true), "{check}");
+        assert!(
+            !detail.to_ascii_lowercase().starts_with("skipped"),
+            "check {required} was skipped: {check}"
+        );
+    }
+
+    let trace = std::fs::read_to_string(&trace_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read cargo shim trace at {}: {err}",
+            trace_path.display()
+        )
+    });
+    let invocations: Vec<(&str, &str)> = trace
+        .lines()
+        .map(|line| {
+            line.split_once('\t')
+                .unwrap_or_else(|| panic!("malformed cargo shim trace line: {line:?}"))
+        })
+        .collect();
+    let expected_python = selected.to_str().unwrap();
+    for cmd in ["clippy", "test", "build"] {
+        let matched: Vec<&str> = invocations
+            .iter()
+            .filter(|(logged_cmd, _)| *logged_cmd == cmd)
+            .map(|(_, pyo3_python)| *pyo3_python)
+            .collect();
+        assert!(
+            !matched.is_empty(),
+            "missing cargo {cmd} invocation in trace:\n{trace}"
+        );
+        for pyo3_python in matched {
+            assert_eq!(
+                pyo3_python, expected_python,
+                "cargo {cmd} saw unexpected PYO3_PYTHON in trace:\n{trace}"
+            );
+        }
+    }
+}
+
+#[test]
 fn python_modules_bridge_record_and_diff() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python");
     let dir = std::env::temp_dir().join(format!("rust-anything-python-{}", std::process::id()));
