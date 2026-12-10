@@ -1092,7 +1092,7 @@ fn method_export(
                 .map_or(usize::MAX, |n| n.end_byte());
             let default_node = named_children(p)
                 .into_iter()
-                .find(|c| c.start_byte() >= after);
+                .find(|c| c.start_byte() >= after && c.kind() != "comment");
             if let Some(d) = default_node.filter(|d| !literal_default(*d)) {
                 // The wrapper is another class, so a name the default reads is not in scope there.
                 let d = text(d, source).trim();
@@ -1341,6 +1341,18 @@ mod tests {
             .map(|p| (p.name.as_str(), p.ts_type.as_str()))
             .collect();
         assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+    }
+
+    #[test]
+    fn a_comment_before_a_default_is_not_the_default() {
+        // The comment sits inside the parameter node, between the name and `= 1`.
+        let src = "namespace Demo;\npublic static class Calc\n{\n    public static int Pad(int n /* width */ = 1, int m // after\n        = 2) => n + m;\n}\n";
+        let fns = exports("src/Calc.cs", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let defaults: Vec<Option<&str>> =
+            fns[0].params.iter().map(|p| p.default.as_deref()).collect();
+        assert_eq!(defaults, [Some("1"), Some("2")]);
     }
 
     #[test]
