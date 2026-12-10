@@ -418,16 +418,18 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             ..at(if same_kind { "value" } else { "type" })
         });
     }
+    // Before the number-against-object check: `{"$num": "NaN"}` against the escaped
+    // `{"$object": {"$num": "NaN"}}` is a marker the glue passed on, not a type difference.
+    if expected != actual
+        && let Some(found) = marker_mixup(expected, actual, path)
+    {
+        return Some(found);
+    }
     if expected != actual
         && ((number_marker(expected).is_some() && actual.is_object())
             || (number_marker(actual).is_some() && expected.is_object()))
     {
         return Some(at("type"));
-    }
-    if expected != actual
-        && let Some(found) = marker_mixup(expected, actual, path)
-    {
-        return Some(found);
     }
     match (expected, actual) {
         (Value::String(e), Value::String(a)) => {
@@ -1690,6 +1692,17 @@ mod tests {
         let negative_zero = locate_value(&json!({ "ok": { "$num": "-0" } }), &json!({ "ok": 0 }));
         assert_eq!(negative_zero.label(), "return $ (value)");
         assert_eq!(cause(json!({ "$num": "-0" }), json!(0)), None);
+        // A `$num` the glue passed on as an object keeps its own diagnosis.
+        let not_revived = locate_value(
+            &json!({ "ok": { "$num": "NaN" } }),
+            &json!({ "ok": { "$object": { "$num": "NaN" } } }),
+        );
+        assert_eq!(not_revived.label(), "return $ (marker not revived)");
+        let read_as_marker = locate_value(
+            &json!({ "ok": { "$object": { "$num": "NaN" } } }),
+            &json!({ "ok": { "$num": "NaN" } }),
+        );
+        assert_eq!(read_as_marker.label(), "return $ (object read as a marker)");
         let nan_vs_object = locate_value(
             &json!({ "ok": { "$num": "NaN" } }),
             &json!({ "ok": { "x": 1 } }),
