@@ -182,7 +182,8 @@ Where the cells come from: entry points in `whole_app.rs`, the unit-bridge guard
 the per-shape branches in `shadow.rs`, `enable.rs`'s `is_supported`, `profile.rs`'s alternatives for
 C, Kotlin, PHP, C#, PowerShell and Swift, and `package.rs`'s layout match.
 
-C++, Dart, CUDA and Assembly have no adapter yet, so `analyze` does not read their source; their
+C++, Dart, CUDA and Assembly have no adapter yet, so `analyze` does not read their source (on a
+C++ folder it stops and says so rather than reading its `.h` headers as C); their
 programs still run through the whole-app flow, which compares any runnable program's output.
 CMake is read only as part of C project discovery. Requested in #200, where the order is tracked.
 `go` needs `profile`, so it runs where `profile` does.
