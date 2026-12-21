@@ -2236,7 +2236,10 @@ where
     (out, dropped)
 }
 
-fn trap_cases(bases: &[Case]) -> (Vec<Case>, usize) {
+/// The traps for `bases`, at most [`MAX_TRAPS`]. Traps whose key is in `recorded` (the traps the
+/// last recording kept) are kept first, so recording again with more inputs fills only the room
+/// left instead of swapping out cases that were recorded and passing (#2802).
+fn trap_cases(bases: &[Case], recorded: &BTreeSet<String>) -> (Vec<Case>, usize) {
     let mut per_base = Vec::with_capacity(bases.len());
     for base in bases {
         let mut slots: Vec<Vec<Case>> = Vec::new();
@@ -2289,8 +2292,41 @@ fn trap_cases(bases: &[Case]) -> (Vec<Case>, usize) {
         }
         per_base.push(interleave(slots));
     }
+    let kept_before = interleave(
+        per_base
+            .iter_mut()
+            .map(|traps| {
+                let (before, rest) = std::mem::take(traps)
+                    .into_iter()
+                    .partition(|trap| recorded.contains(&trap.key()));
+                *traps = rest;
+                before
+            })
+            .collect(),
+    );
     let existing: BTreeSet<_> = bases.iter().map(Case::key).collect();
-    spread_traps(per_base, Vec::new(), &existing, Case::key, MAX_TRAPS)
+    spread_traps(per_base, kept_before, &existing, Case::key, MAX_TRAPS)
+}
+
+/// The keys of the trap cases already in `dir`, the cases folder a new recording replaces. A
+/// case that cannot be read is left out: it is then treated like any new trap.
+fn recorded_trap_keys(dir: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension().is_some_and(|e| e == "toml")
+                && p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with("trap-"))
+        })
+        .filter_map(|p| load_spec(dir, &p).ok())
+        .map(|spec| spec.case.key())
+        .collect()
 }
 
 pub(crate) fn slug(text: &str) -> String {
@@ -3547,7 +3583,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     }
     let mut traps_dropped = 0usize;
     if opts.traps {
-        let (traps, dropped) = trap_cases(&bases);
+        let (traps, dropped) = trap_cases(&bases, &recorded_trap_keys(&cases_dir(&repo)));
         traps_dropped = dropped;
         for case in traps {
             if push("trap", counts[2] + 1, None, case).is_ok() {
@@ -7655,7 +7691,7 @@ mod tests {
     fn json_traps_distinguish_missing_null_false_and_zero() {
         let mut base = Case::new(Vec::new());
         base.stdin = Some(b"{}".to_vec());
-        let (traps, dropped) = trap_cases(&[base]);
+        let (traps, dropped) = trap_cases(&[base], &BTreeSet::new());
         assert_eq!(dropped, 0);
         let values: Vec<_> = traps
             .iter()
@@ -7673,7 +7709,7 @@ mod tests {
     fn traps_keep_the_shape_of_the_case() {
         let mut base = Case::new(vec!["div".into(), "7".into(), "2".into()]);
         base.stdin = Some(b"{\"a\":1}".to_vec());
-        let (traps, dropped) = trap_cases(&[base]);
+        let (traps, dropped) = trap_cases(&[base], &BTreeSet::new());
         assert_eq!(dropped, 0);
         assert!(traps.iter().all(|c| c.args[0] == "div"));
         assert!(traps.iter().any(|c| c.args == ["div", "-7", "2"]));
@@ -7683,9 +7719,46 @@ mod tests {
                 .iter()
                 .any(|c| c.stdin.as_deref() == Some(JSON_TRAPS[0].as_bytes()))
         );
-        let (text, dropped_text) = trap_cases(&[Case::new(vec!["upper".into(), "hi".into()])]);
+        let (text, dropped_text) = trap_cases(
+            &[Case::new(vec!["upper".into(), "hi".into()])],
+            &BTreeSet::new(),
+        );
         assert_eq!(dropped_text, 0);
         assert!(text.iter().any(|c| c.args[1] == "👍🏽 thumbs"));
+    }
+
+    #[test]
+    fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
+        // #2802: a first recording leaves room under the cap; recording again with more inputs
+        // must fill only that room, not swap out traps that were recorded (and passing) before.
+        let bases = |n: usize| -> Vec<Case> {
+            (0..n)
+                .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
+                .collect()
+        };
+        let (first, first_dropped) = trap_cases(&bases(12), &BTreeSet::new());
+        assert_eq!(first_dropped, 0);
+        assert!(first.len() < MAX_TRAPS, "{}", first.len());
+        let recorded: BTreeSet<String> = first.iter().map(Case::key).collect();
+
+        let (again, dropped) = trap_cases(&bases(40), &recorded);
+        assert_eq!(again.len(), MAX_TRAPS);
+        assert!(dropped > 0);
+        let kept: BTreeSet<String> = again.iter().map(Case::key).collect();
+        let lost = recorded.difference(&kept).count();
+        assert_eq!(
+            lost,
+            0,
+            "{lost} of {} recorded traps dropped",
+            recorded.len()
+        );
+        // The room left goes to the new commands, spread across them.
+        let new = again
+            .iter()
+            .filter(|c| c.args[0].as_str() >= "cmd12")
+            .count();
+        assert_eq!(new, MAX_TRAPS - first.len());
+        assert!(again.iter().any(|c| c.args[0] == "cmd39"));
     }
 
     #[test]
@@ -7694,11 +7767,11 @@ mod tests {
         let mut bases: Vec<Case> = (0..40)
             .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
             .collect();
-        let (unique_traps, unique_dropped) = trap_cases(&bases);
+        let (unique_traps, unique_dropped) = trap_cases(&bases, &BTreeSet::new());
         // Adding a duplicate base whose traps all collide must not change the kept traps or
         // inflate `dropped`.
         bases.push(bases[0].clone());
-        let (traps, dropped) = trap_cases(&bases);
+        let (traps, dropped) = trap_cases(&bases, &BTreeSet::new());
 
         assert_eq!(unique_traps.len(), MAX_TRAPS);
         assert!(unique_dropped > 0);
@@ -7721,7 +7794,7 @@ mod tests {
             .map(|i| Case::new(vec!["dup".into(), i.to_string()]))
             .collect();
         dup_bases.push(Case::new(vec!["tail".into(), "hello".into()]));
-        let (dup_traps, dup_dropped) = trap_cases(&dup_bases);
+        let (dup_traps, dup_dropped) = trap_cases(&dup_bases, &BTreeSet::new());
         assert_eq!(dup_dropped, 0);
         assert!(dup_traps.iter().any(|c| c.args[0] == "tail"));
         let keys: BTreeSet<_> = dup_traps.iter().map(Case::key).collect();
