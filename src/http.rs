@@ -1153,9 +1153,12 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         }
     }
 
-    if framing
-        .get("expect")
-        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
+    // HTTP/1.0 has no interim responses: a server ignores the expectation (RFC 9110, 10.1.1), or
+    // the client takes the 100 as the whole response.
+    if version != "HTTP/1.0"
+        && framing
+            .get("expect")
+            .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
         stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
@@ -4479,6 +4482,16 @@ binary = true
         let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.body_bytes().unwrap().unwrap(), b"abc");
         assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+
+    #[test]
+    fn an_http_1_0_request_gets_no_100_continue() {
+        let mut c = client(
+            b"POST /upload HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body.as_deref(), Some("abc"));
+        assert!(c.heard.is_empty(), "sent an interim response to HTTP/1.0");
     }
 
     #[test]
