@@ -192,6 +192,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     types, JSON tags and field collisions.
   - `tests/c_pointers.rs` and `tests/c_structs.rs`: C buffers and out-pointers, and structs passed
     or returned by value.
+  - `tests/c_self.rs`: a C function named after a Rust keyword (`self`) is exported under its C
+    name, and a C caller linked against the crate reaches the port.
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and
     `tests/go_record_cgo.rs`: recording Go modules (internal packages, `go.mod` directives,
     versioned paths with spaces, cgo).
