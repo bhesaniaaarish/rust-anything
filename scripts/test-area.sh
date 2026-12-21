@@ -18,7 +18,7 @@ fuzz: fuzz explore held_out
 switch: switch audit package card report
 app: app shadow_replay app_capture app_fresh app_stale http effects mime library app_error_text app_recording app_dumped app_handoff
 obligations: obligations* waiver_code
-cli: cli_help go_contract json_output delivery doctor rules spec port_map profile profile_hotpath projects tools profile_nesting
+cli: cli_help go_contract json_output delivery doctor rules spec port_map profile profile_hotpath projects tools profile_nesting non_utf8_args
 docs: skill plugin cli_help tools types_doc risks_doc printers_doc rust_guide
 native: native android_device
 ts: untyped_js_types ts_ignore obligations_ts obligations_ts_leaks js_compat js_error_classes
