@@ -1687,6 +1687,13 @@ fn literals_check_with(
             }
         }
         for (line, joined) in joined_runs(&scan) {
+            // A name split over literals (`concat!("ca", "ses.jsonl")`) is still the recording.
+            if RECORDING_FILES.iter().any(|f| joined.contains(f)) {
+                let at = format!("{name}:{line}");
+                if !reads.contains(&at) {
+                    reads.push(at);
+                }
+            }
             if recorded.strings.contains(&joined) && !in_original(&joined) {
                 note(format!("s{joined}"), show(&joined), line);
             }
@@ -8091,6 +8098,26 @@ mod guard_tests {
             "pub fn f(a: f64) -> f64 { a - 12345.678 + (a -23456.789) }\n",
         );
         assert!(sub.passed, "{sub:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recording_name_split_over_literals_is_still_a_read_of_the_recording() {
+        let (dir, m) = crate_with("guard-split-recording-name", "[1,2]");
+        for port in [
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(concat!(\"ca\", \"ses.jsonl\")); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string([\"ca\", \"ses.jsonl\"].concat()); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(String::from(\"recorded-\") + \"from.json\"); x * 2.0 }\n",
+        ] {
+            let check = literals(&dir, &m, port);
+            assert!(
+                !check.passed && check.detail.contains("names the recording"),
+                "{port}: {check:?}"
+            );
+        }
+        // A port that never names the recording still passes.
+        let clean = literals(&dir, &m, "pub fn f(x: f64) -> f64 { x * 2.0 }\n");
+        assert!(clean.passed, "{clean:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
