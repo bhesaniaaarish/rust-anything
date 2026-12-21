@@ -8003,6 +8003,25 @@ mod guard_tests {
     }
 
     #[test]
+    fn the_demo_ports_fit_their_size_check() {
+        // The demo and macos CI jobs gate these crates; a port that grows past `size` fails
+        // them, so catch it here first.
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo/fixtures");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(demo).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(manifest) = Manifest::load(&dir) else {
+                continue;
+            };
+            if let Some(check) = size_check(&dir, &manifest, &mut Vec::new()) {
+                assert!(check.passed, "{dir:?}: {}", check.detail);
+                seen += 1;
+            }
+        }
+        assert!(seen >= 5, "{seen}");
+    }
+
+    #[test]
     fn a_file_read_the_original_does_not_explain_is_a_warning() {
         let port = "pub fn f(x: f64) -> f64 { std::fs::read(\"table.bin\").map_or(x, |b| b.len() as f64) }\n";
         let check = reaching("export const f = (x: number) => x\n", port);

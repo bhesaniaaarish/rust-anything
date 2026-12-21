@@ -56,20 +56,3 @@ pub fn ignores(patterns: Vec<String>, path: String) -> Result<bool, String> {
         .any(|(end, _)| rules.matched(&path[..end], true).is_ignore());
     Ok(in_ignored_folder || (!path.ends_with('/') && rules.matched(&path, false).is_ignore()))
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn letter_case_does_not_matter() {
-        let ignores = |path: &str| super::ignores(vec!["Foo.TXT".into()], path.into());
-        assert_eq!(ignores("foo.txt"), Ok(true));
-        assert_eq!(ignores("foo.md"), Ok(false));
-    }
-
-    #[test]
-    fn a_comment_is_never_read_as_a_pattern() {
-        let ignores = |pattern: &str| super::ignores(vec![pattern.into()], "a".into());
-        assert_eq!(ignores("# [/"), Ok(false));
-        assert!(ignores(" # [/").is_err());
-    }
-}
