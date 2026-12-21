@@ -22,8 +22,8 @@ fn a_path_that_is_not_utf8_is_an_error_not_a_panic() {
         assert!(!stderr.contains("panicked"), "{stderr}");
         assert!(!output.status.success(), "the folder does not exist");
     }
-    // `record` saves its flags as text for `--again`: its folder is a `String`, so the parser
-    // refuses the argument and no lossy copy is ever saved.
+    // `record` reads its folder as text (`absolute` takes a `&str`), so the parser refuses it. A
+    // path flag such as `--inputs` is kept as bytes; `tests/recording.rs` covers that one.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rust-anything"))
         .current_dir(&dir)
         .arg("record")

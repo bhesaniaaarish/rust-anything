@@ -1943,6 +1943,11 @@ fn command_line() -> Vec<String> {
         .collect()
 }
 
+/// Whether every argument is UTF-8 text, so that `command_line` gave it back unchanged.
+fn command_line_is_text() -> bool {
+    std::env::args_os().all(|arg| arg.to_str().is_some())
+}
+
 fn main() -> ExitCode {
     let args = command_line();
     if args.len() == 2
@@ -2289,7 +2294,14 @@ fn run() -> Result<ExitCode> {
                     return Err(settings.put_back_after(error));
                 }
             };
-            if let Err(e) = std::env::current_dir()
+            // A path that is not UTF-8 (`--inputs`, a `PathBuf`) would be saved with U+FFFD in
+            // place of its bytes, and `--again` would read another file: save nothing instead.
+            if !command_line_is_text() {
+                eprintln!(
+                    "warning: an argument is not UTF-8 text, so the flags of this recording are not \
+                     saved and `record --again` will not find them"
+                );
+            } else if let Err(e) = std::env::current_dir()
                 .map_err(anyhow::Error::from)
                 .and_then(|cwd| {
                     rust_anything::recording::save_invocation(&crate_dir, &invocation, &cwd)
