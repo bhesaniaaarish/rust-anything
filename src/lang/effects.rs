@@ -2403,7 +2403,16 @@ fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
                     .strip_prefix(',')
                     .map(|r| &r[r.len() - ws(r)..]);
                 match next.and_then(|r| literal_at(raw, code, r)) {
-                    Some((format, _)) => is_time_only_format(format),
+                    // A format built by concatenation (`'H ' + 'yyyyMMdd'`) is not the first
+                    // literal alone, as in C#.
+                    Some((format, after_format))
+                        if after_format
+                            .trim_start_matches(char::is_whitespace)
+                            .starts_with([',', ')']) =>
+                    {
+                        is_time_only_format(format)
+                    }
+                    Some(_) => false,
                     None => is_time_only(value),
                 }
             } else {
@@ -2540,13 +2549,14 @@ fn is_time_only(text: &str) -> bool {
 /// standard `t` and `T`. A day, month or year field (`d`, `M`, `y`) or any other standard
 /// format gives a date.
 fn is_time_only_format(format: &str) -> bool {
-    let f = format.trim();
-    // A one-character format is a standard specifier only when it is one of these; any other
-    // letter (`H`, `h`) is a custom format of that one field, read by the rule below.
-    if f.chars().count() == 1 && f.contains(|c| "dDfFgGmMoOrRstTuUyY".contains(c)) {
-        return matches!(f, "t" | "T");
+    // .NET reads a format of one character as a standard specifier, whatever the character:
+    // `t` and `T` are times, the others give a date or throw `FormatException` (a bare `H`). The
+    // length is that of the format as written, so `"H "` and `"%H"` are custom formats of one time
+    // field, read by the rule below; trimming first made `"m "` the standard `m`.
+    if format.chars().count() == 1 {
+        return matches!(format, "t" | "T");
     }
-    let fields: String = f.chars().filter(char::is_ascii_alphabetic).collect();
+    let fields: String = format.chars().filter(char::is_ascii_alphabetic).collect();
     // Any time field counts, not only the hour: `mm:ss` and `ss.fff` read a time and no date
     // (issue #1456). `d`, `M`, `y` and `g` still make it a date.
     !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h', 'm', 's', 'f'])
@@ -6092,10 +6102,12 @@ function f(): string {
             "function F { [datetime]::Parse('12 am') }\n",
             "function F { [datetime]::ParseExact('05:30', 'mm:ss', $null) }\n",
             "function F { [datetime]::ParseExact('05.250', 'ss.fff', $null) }\n",
-            // A one-character format that is not a standard specifier is a custom format of one
-            // time field.
-            "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
-            "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
+            // A custom format of one time field: `%H`, or a letter with a space after it. A
+            // one-character format is always standard, so it needs one of these.
+            "function F { [datetime]::ParseExact('9', '%H', $null) }\n",
+            "function F { [datetime]::ParseExact('9', '%h', $null) }\n",
+            "function F { [datetime]::ParseExact('9 ', 'H ', $null) }\n",
+            "function F { [datetime]::ParseExact('5 ', 'm ', $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
@@ -6117,6 +6129,13 @@ function f(): string {
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', $null, [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
             "function F { [datetime]::ParseExact('2024-02-29', 'd', $null) }\n",
             "function F { [datetime]::ParseExact('2024-02-29 09:00:00', 's', $null) }\n",
+            // A bare `H` or `h` is read as a standard specifier and throws `FormatException`.
+            "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
+            "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
+            // A space makes `t` custom, and `t` alone is the meridiem, not a time field.
+            "function F { [datetime]::ParseExact('A ', 't ', $null) }\n",
+            // The format is more than its first literal.
+            "function F { [datetime]::ParseExact('9 20240229', 'H ' + 'yyyyMMdd', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
             "function F { [datetime]::Parse('Sat, 18 Aug 2018 07:22:16 GMT') }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', (Get-Culture), [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
@@ -6206,9 +6225,10 @@ function f(): string {
             "class S { static DateTime F() { return DateTime.Parse(\"17:30:15\"); } }",
             "class S { static DateTimeOffset F() { return DateTimeOffset.Parse(\"09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"0900\", \"HHmm\", null); } }",
-            // A one-character format that is not a standard specifier is a custom format.
-            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"H\", null); } }",
-            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"h\", null); } }",
+            // A custom format of one time field needs `%` or a space: one character is standard.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%H\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%h\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"5 \", \"s \", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture); } }",
             // A local whose name merely starts with the style is not the style, so the call still
             // reads today's date (review of #1560).
@@ -6239,6 +6259,9 @@ function f(): string {
         for code in [
             "class S { static DateTime F() { return DateTime.Parse(\"2024-02-29 09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"2024-02-29\", \"d\", null); } }",
+            // A bare `H` or `h` throws `FormatException`; it reads no clock.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"H\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"h\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"20240229 09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"20240229 09:00\", \"yyyyMMdd HH:mm\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault); } }",
