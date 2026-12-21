@@ -2404,13 +2404,19 @@ fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
                     .trim_start_matches(gap)
                     .strip_prefix(',')
                     .map(|r| &r[r.len() - ws(r)..]);
+                let double = next.is_some_and(|r| r.starts_with('"'));
                 match next.and_then(|r| literal_at(raw, code, r)) {
                     // A format built by concatenation (`'H ' + 'yyyyMMdd'`) is not the first
-                    // literal alone, as in C#.
+                    // literal alone, as in C#. A double-quoted string is read with its escapes
+                    // first; a single-quoted one has none.
                     Some((format, after_format))
                         if after_format.trim_start_matches(gap).starts_with([',', ')']) =>
                     {
-                        is_time_only_format(format)
+                        if double {
+                            powershell_unescape(format).is_some_and(|f| is_time_only_format(&f))
+                        } else {
+                            is_time_only_format(format)
+                        }
                     }
                     Some(_) => false,
                     None => is_time_only(value),
@@ -2509,39 +2515,85 @@ fn csharp_time_only(raw: &str, code: &str) -> Option<String> {
     None
 }
 
-/// The text of a regular C# string literal's body: `\u0079` is `y`, `\\` is `\`. `None` for an
-/// escape it cannot read.
+/// The text of a regular C# string literal's body: `\u0079` is `y`, `\\` is `\`, and two `\u`
+/// escapes may make one character between them (a surrogate pair). `None` for an escape it cannot
+/// read.
 fn csharp_unescape(body: &str) -> Option<String> {
+    let mut units: Vec<u16> = Vec::with_capacity(body.len());
+    let mut chars = body.chars();
+    let hex = |chars: &mut std::str::Chars, min: usize, max: usize| {
+        let digits: String = chars
+            .clone()
+            .take(max)
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        if digits.len() < min {
+            return None;
+        }
+        for _ in 0..digits.len() {
+            chars.next();
+        }
+        u32::from_str_radix(&digits, 16).ok()
+    };
+    let push = |units: &mut Vec<u16>, c: char| {
+        let mut buf = [0; 2];
+        units.extend_from_slice(c.encode_utf16(&mut buf));
+    };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            push(&mut units, c);
+            continue;
+        }
+        match chars.next()? {
+            // A UTF-16 code unit, which may be half of a pair.
+            'u' => units.push(u16::try_from(hex(&mut chars, 4, 4)?).ok()?),
+            'x' => units.push(u16::try_from(hex(&mut chars, 1, 4)?).ok()?),
+            'U' => push(&mut units, char::from_u32(hex(&mut chars, 8, 8)?)?),
+            c => push(
+                &mut units,
+                match c {
+                    '\'' => '\'',
+                    '"' => '"',
+                    '\\' => '\\',
+                    '0' => '\0',
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'e' => '\u{1b}',
+                    'f' => '\u{c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'v' => '\u{b}',
+                    _ => return None,
+                },
+            ),
+        }
+    }
+    String::from_utf16(&units).ok()
+}
+
+/// The text of a double-quoted PowerShell string's body: `` `u{79} `` is `y`, `` `t `` a tab, and
+/// a backtick before any other character is that character. `None` for an escape it cannot read.
+/// A string with `$` may expand a variable, which no scan can read.
+fn powershell_unescape(body: &str) -> Option<String> {
+    if body.contains('$') {
+        return None;
+    }
     let mut out = String::with_capacity(body.len());
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
-        if c != '\\' {
+        if c != '`' {
             out.push(c);
             continue;
         }
-        let hex = |chars: &mut std::str::Chars, min: usize, max: usize| {
-            let digits: String = chars
-                .clone()
-                .take(max)
-                .take_while(char::is_ascii_hexdigit)
-                .collect();
-            if digits.len() < min {
-                return None;
-            }
-            for _ in 0..digits.len() {
-                chars.next();
-            }
-            u32::from_str_radix(&digits, 16)
-                .ok()
-                .and_then(char::from_u32)
-        };
         out.push(match chars.next()? {
-            'u' => hex(&mut chars, 4, 4)?,
-            'U' => hex(&mut chars, 8, 8)?,
-            'x' => hex(&mut chars, 1, 4)?,
-            '\'' => '\'',
-            '"' => '"',
-            '\\' => '\\',
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let digits: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
+            }
             '0' => '\0',
             'a' => '\u{7}',
             'b' => '\u{8}',
@@ -2551,7 +2603,7 @@ fn csharp_unescape(body: &str) -> Option<String> {
             'r' => '\r',
             't' => '\t',
             'v' => '\u{b}',
-            _ => return None,
+            c => c,
         });
     }
     Some(out)
@@ -2625,6 +2677,8 @@ fn is_time_only_format(format: &str) -> bool {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
+            // `%` makes the next character a format of its own; `%%` and a `%` at the end throw.
+            (None, '%') if matches!(chars.clone().next(), None | Some('%')) => return false,
             (None, '\\') => {
                 chars.next();
             }
@@ -6218,6 +6272,10 @@ function f(): string {
             "function F { [datetime]::ParseExact(\"'20240229\", \"'\\''yyyyMMdd\", $null) }\n",
             // An empty format throws `FormatException`.
             "function F { [datetime]::ParseExact('9', '', $null) }\n",
+            // PowerShell reads `` `u{79} `` as `y` in a double-quoted string.
+            "function F { [datetime]::ParseExact('2024', \"`u{79}`u{79}`u{79}`u{79}\", $null) }\n",
+            // `%%` throws `FormatException`.
+            "function F { [datetime]::ParseExact('%', '%%', $null) }\n",
             // The format is more than its first literal.
             "function F { [datetime]::ParseExact('9 20240229', 'H ' + 'yyyyMMdd', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
@@ -6313,8 +6371,11 @@ function f(): string {
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%H\", null); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%h\", null); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"5 \", \"s \", null); } }",
-            // An escape C# reads into a time field.
+            // An escape C# reads into a time field, and a surrogate pair written as two escapes.
             "class S { static DateTime F() { return DateTime.ParseExact(\"9 \", \"\\u0048 \", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"\\uD83D\\uDE00 09\", \"\\uD83D\\uDE00 HH\", null); } }",
+            // A literal `%` escaped with a backslash takes today's date.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"%\", \"\\\\%\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture); } }",
             // A local whose name merely starts with the style is not the style, so the call still
             // reads today's date (review of #1560).
