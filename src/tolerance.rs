@@ -103,6 +103,16 @@ pub(crate) fn values_close_with_order(
     }
 }
 
+/// Whether the character before byte `i` is a letter or digit (or `_` when `underscore`), in any
+/// script. A byte test would miss a letter such as `é`, whose last byte is not ASCII, and read the
+/// digits after it as a number of their own. `i` is the position of an ASCII byte, so a boundary.
+fn after_word_char(line: &str, i: usize, underscore: bool) -> bool {
+    line[..i]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || (underscore && c == '_'))
+}
+
 /// A line split into number tokens and the text between them.
 pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
     let bytes = line.as_bytes();
@@ -112,20 +122,16 @@ pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
         let starts_digit = bytes[i].is_ascii_digit();
         let starts_leading_dot = bytes[i] == b'.'
             && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-            && (i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
-                    || bytes[i - 1] == b'.'));
+            && (i == 0 || !(after_word_char(line, i, true) || bytes[i - 1] == b'.'));
         let starts_signed = bytes[i] == b'-'
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && (i == 0 || !after_word_char(line, i, false))
             && (bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
                 || (bytes.get(i + 1) == Some(&b'.')
                     && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)));
         let starts = starts_digit || starts_leading_dot || starts_signed;
         if !starts
             || (i > 0
-                && (bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
+                && (after_word_char(line, i, true)
                     // A `.` belongs to a number only after a digit (`1.2.5`); `0..5` is punctuation.
                     || (bytes[i - 1] == b'.' && i >= 2 && bytes[i - 2].is_ascii_digit())))
         {
@@ -402,6 +408,20 @@ mod tests {
         // A bare `.` (range punctuation, `0..5`) does not hide the number after it.
         assert!(line_close("range 0..5", "range 0..5.0000000001", t));
         assert!(!line_close("range 0..5", "range 0..6", t));
+    }
+
+    #[test]
+    fn digits_after_a_non_ascii_letter_belong_to_the_identifier() {
+        let t = 1e-9;
+        // `é` ends in a non-ASCII byte, so a byte test read `1.5` as a number of its own and
+        // forgave the difference, which `cafe1.5` already refused.
+        assert!(!line_close("cafe1.5", "cafe1.5000000001", t));
+        assert!(!line_close("café1.5", "café1.5000000001", t));
+        assert!(!line_close("名前1.5", "名前1.5000000001", t));
+        assert!(!line_close("é.5", "é.5000000001", t));
+        // A number after a non-letter, or after a space, is still compared within the tolerance.
+        assert!(line_close("café 1.5", "café 1.5000000001", t));
+        assert!(line_close("€1.5", "€1.5000000001", t));
     }
 
     #[test]
