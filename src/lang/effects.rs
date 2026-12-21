@@ -2352,7 +2352,9 @@ fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
 fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
     let mut hits = Vec::new();
     // Arguments may continue on the next line after `(` or `,`.
-    let ws = |s: &str| s.trim_start_matches(char::is_whitespace).len();
+    // A backtick continues the line, so between two tokens it counts as space.
+    let gap = |c: char| c.is_whitespace() || c == '`';
+    let ws = |s: &str| s.trim_start_matches(gap).len();
     for ty in ["[system.datetime]", "[datetime]"] {
         for (i, _) in code.match_indices(ty) {
             let after = &code[i + ty.len()..];
@@ -2399,16 +2401,14 @@ fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
             // `ParseExact` says what the string holds in its format; read that when it is written.
             let time_only = if exact {
                 let next = after_value
-                    .trim_start_matches(char::is_whitespace)
+                    .trim_start_matches(gap)
                     .strip_prefix(',')
                     .map(|r| &r[r.len() - ws(r)..]);
                 match next.and_then(|r| literal_at(raw, code, r)) {
                     // A format built by concatenation (`'H ' + 'yyyyMMdd'`) is not the first
-                    // literal alone, as in C#. A backtick continues the line.
+                    // literal alone, as in C#.
                     Some((format, after_format))
-                        if after_format
-                            .trim_start_matches(|c: char| c.is_whitespace() || c == '`')
-                            .starts_with([',', ')']) =>
+                        if after_format.trim_start_matches(gap).starts_with([',', ')']) =>
                     {
                         is_time_only_format(format)
                     }
@@ -6128,8 +6128,10 @@ function f(): string {
             "function F { [datetime]::ParseExact('A ', 't ', $null) }\n",
             "function F { [datetime]::ParseExact('500', 'FFF', $null) }\n",
             "function F { [datetime]::ParseExact('d9', \"'d'H\", $null) }\n",
-            // A backtick continues the line before the next argument.
+            // A backtick continues the line before or after an argument.
             "function F { [datetime]::ParseExact('09:00', 'HH:mm' `\n, $null) }\n",
+            "function F { [datetime]::ParseExact('9' `\n, 'H ', $null) }\n",
+            "function F { [datetime]::ParseExact('9', `\n 'H ', $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
