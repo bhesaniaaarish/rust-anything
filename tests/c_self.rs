@@ -47,6 +47,8 @@ fn a_c_caller_links_against_a_port_of_a_function_named_self() {
         .args(["build", "--release", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)
+        // A target triple would put the library under `target/<triple>/release`.
+        .env_remove("CARGO_BUILD_TARGET")
         .output()
         .unwrap();
     assert!(
