@@ -378,15 +378,16 @@ pub fn port_rs(m: &Manifest) -> String {
 /// Whether `port.rs` takes this `const char *` parameter of `f` as `CChars` (read up to its NUL
 /// as the port goes) instead of a measured slice.
 fn lazy(port: &crate::codegen::PortApi, f: &ExportedFn, p: &Param) -> bool {
-    kind(p) == CKind::Str
-        && port
-            .functions
-            .iter()
-            .find(|g| {
-                g.rust_name.trim_start_matches("r#") == fn_ident(&f.name).trim_start_matches("r#")
-            })
-            .and_then(|g| g.params.iter().find(|(name, _)| *name == ident(&p.name)))
-            .is_some_and(|(_, ty)| ty.contains("CChars"))
+    if kind(p) != CKind::Str {
+        return false;
+    }
+    let rust_name = fn_ident(&f.name);
+    let rust_name = rust_name.trim_start_matches("r#");
+    port.functions
+        .iter()
+        .find(|g| g.rust_name.trim_start_matches("r#") == rust_name)
+        .and_then(|g| g.params.iter().find(|(name, _)| *name == ident(&p.name)))
+        .is_some_and(|(_, ty)| ty.contains("CChars"))
 }
 
 /// `CChars`, emitted at the crate root when a port takes one.
