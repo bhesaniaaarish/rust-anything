@@ -718,11 +718,50 @@ fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
     std::fs::write(repo.join("in.jsonl"), inputs(12)).unwrap();
     let first = record_with(&repo, &run, false, None, true).unwrap();
     assert_eq!(first.traps_dropped, 0, "{first:?}");
-    assert!(first.traps < 300, "{first:?}");
+    assert!((1..300).contains(&first.traps), "{first:?}");
+    let trap_args = || -> std::collections::BTreeSet<Vec<String>> {
+        std::fs::read_dir(app::cases_dir(&repo))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "toml")
+                    && p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("trap-")
+            })
+            .map(|p| {
+                let doc: toml_edit::DocumentMut =
+                    std::fs::read_to_string(p).unwrap().parse().unwrap();
+                doc["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect()
+            })
+            .collect()
+    };
+    let before = trap_args();
+    assert_eq!(before.len(), first.traps);
 
     std::fs::write(repo.join("in.jsonl"), inputs(40)).unwrap();
     let second = record_with(&repo, &run, false, None, true).unwrap();
+    let after = trap_args();
+    // The same inputs again: nothing to add, so every trap keeps its case name.
+    let third = record_with(&repo, &run, false, None, true).unwrap();
     std::fs::remove_dir_all(&repo).unwrap();
+    let renamed: Vec<_> = third
+        .stale
+        .iter()
+        .filter(|n| n.starts_with("trap-"))
+        .collect();
+    assert!(
+        renamed.is_empty(),
+        "{} traps renamed on an unchanged recording: {renamed:?}",
+        renamed.len()
+    );
 
     assert_eq!(second.traps, 300, "{second:?}");
     assert!(second.traps_dropped > 0, "{second:?}");
@@ -735,5 +774,10 @@ fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
         lost.is_empty(),
         "{} recorded traps removed: {lost:?}",
         lost.len()
+    );
+    assert!(
+        before.is_subset(&after),
+        "{} recorded trap inputs lost",
+        before.difference(&after).count()
     );
 }

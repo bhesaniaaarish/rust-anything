@@ -2237,9 +2237,10 @@ where
 }
 
 /// The traps for `bases`, at most [`MAX_TRAPS`]. Traps whose key is in `recorded` (the traps the
-/// last recording kept) are kept first, so recording again with more inputs fills only the room
-/// left instead of swapping out cases that were recorded and passing (#2802).
-fn trap_cases(bases: &[Case], recorded: &BTreeSet<String>) -> (Vec<Case>, usize) {
+/// last recording kept, in the order it named them) are kept first and in that order, so
+/// recording again with more inputs fills only the room left instead of swapping out cases that
+/// were recorded and passing (#2802), and each kept trap gets its case name back.
+fn trap_cases(bases: &[Case], recorded: &[String]) -> (Vec<Case>, usize) {
     let mut per_base = Vec::with_capacity(bases.len());
     for base in bases {
         let mut slots: Vec<Vec<Case>> = Vec::new();
@@ -2292,39 +2293,50 @@ fn trap_cases(bases: &[Case], recorded: &BTreeSet<String>) -> (Vec<Case>, usize)
         }
         per_base.push(interleave(slots));
     }
-    let kept_before = interleave(
-        per_base
-            .iter_mut()
-            .map(|traps| {
-                let (before, rest) = std::mem::take(traps)
-                    .into_iter()
-                    .partition(|trap| recorded.contains(&trap.key()));
-                *traps = rest;
-                before
-            })
-            .collect(),
-    );
+    let wanted: BTreeSet<&String> = recorded.iter().collect();
+    let mut found: BTreeMap<String, Case> = BTreeMap::new();
+    for traps in &mut per_base {
+        traps.retain(|trap| {
+            let key = trap.key();
+            if wanted.contains(&key) {
+                found.entry(key).or_insert_with(|| trap.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let kept_before: Vec<Case> = recorded.iter().filter_map(|k| found.remove(k)).collect();
     let existing: BTreeSet<_> = bases.iter().map(Case::key).collect();
     spread_traps(per_base, kept_before, &existing, Case::key, MAX_TRAPS)
 }
 
-/// The keys of the trap cases already in `dir`, the cases folder a new recording replaces. A
-/// case that cannot be read is left out: it is then treated like any new trap.
-fn recorded_trap_keys(dir: &Path) -> BTreeSet<String> {
+/// The keys of the trap cases already in `dir`, the cases folder a new recording replaces, in the
+/// order of their case numbers (`trap-001-...`). A case that cannot be read is left out: it is then
+/// treated like any new trap.
+fn recorded_trap_keys(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return BTreeSet::new();
+        return Vec::new();
     };
-    entries
+    let mut traps: Vec<(u64, String, PathBuf)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension().is_some_and(|e| e == "toml")
-                && p.file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.starts_with("trap-"))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
+        .filter_map(|p| {
+            let name = p.file_stem()?.to_str()?.to_string();
+            let number = name
+                .strip_prefix("trap-")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()?;
+            Some((number, name, p))
         })
-        .filter_map(|p| load_spec(dir, &p).ok())
+        .collect();
+    traps.sort();
+    traps
+        .into_iter()
+        .filter_map(|(_, _, p)| load_spec(dir, &p).ok())
         .map(|spec| spec.case.key())
         .collect()
 }
@@ -7691,7 +7703,7 @@ mod tests {
     fn json_traps_distinguish_missing_null_false_and_zero() {
         let mut base = Case::new(Vec::new());
         base.stdin = Some(b"{}".to_vec());
-        let (traps, dropped) = trap_cases(&[base], &BTreeSet::new());
+        let (traps, dropped) = trap_cases(&[base], &[]);
         assert_eq!(dropped, 0);
         let values: Vec<_> = traps
             .iter()
@@ -7709,7 +7721,7 @@ mod tests {
     fn traps_keep_the_shape_of_the_case() {
         let mut base = Case::new(vec!["div".into(), "7".into(), "2".into()]);
         base.stdin = Some(b"{\"a\":1}".to_vec());
-        let (traps, dropped) = trap_cases(&[base], &BTreeSet::new());
+        let (traps, dropped) = trap_cases(&[base], &[]);
         assert_eq!(dropped, 0);
         assert!(traps.iter().all(|c| c.args[0] == "div"));
         assert!(traps.iter().any(|c| c.args == ["div", "-7", "2"]));
@@ -7719,10 +7731,7 @@ mod tests {
                 .iter()
                 .any(|c| c.stdin.as_deref() == Some(JSON_TRAPS[0].as_bytes()))
         );
-        let (text, dropped_text) = trap_cases(
-            &[Case::new(vec!["upper".into(), "hi".into()])],
-            &BTreeSet::new(),
-        );
+        let (text, dropped_text) = trap_cases(&[Case::new(vec!["upper".into(), "hi".into()])], &[]);
         assert_eq!(dropped_text, 0);
         assert!(text.iter().any(|c| c.args[1] == "👍🏽 thumbs"));
     }
@@ -7736,16 +7745,16 @@ mod tests {
                 .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
                 .collect()
         };
-        let (first, first_dropped) = trap_cases(&bases(12), &BTreeSet::new());
+        let (first, first_dropped) = trap_cases(&bases(12), &[]);
         assert_eq!(first_dropped, 0);
         assert!(first.len() < MAX_TRAPS, "{}", first.len());
-        let recorded: BTreeSet<String> = first.iter().map(Case::key).collect();
+        let recorded: Vec<String> = first.iter().map(Case::key).collect();
 
         let (again, dropped) = trap_cases(&bases(40), &recorded);
         assert_eq!(again.len(), MAX_TRAPS);
         assert!(dropped > 0);
         let kept: BTreeSet<String> = again.iter().map(Case::key).collect();
-        let lost = recorded.difference(&kept).count();
+        let lost = recorded.iter().filter(|k| !kept.contains(*k)).count();
         assert_eq!(
             lost,
             0,
@@ -7767,11 +7776,11 @@ mod tests {
         let mut bases: Vec<Case> = (0..40)
             .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
             .collect();
-        let (unique_traps, unique_dropped) = trap_cases(&bases, &BTreeSet::new());
+        let (unique_traps, unique_dropped) = trap_cases(&bases, &[]);
         // Adding a duplicate base whose traps all collide must not change the kept traps or
         // inflate `dropped`.
         bases.push(bases[0].clone());
-        let (traps, dropped) = trap_cases(&bases, &BTreeSet::new());
+        let (traps, dropped) = trap_cases(&bases, &[]);
 
         assert_eq!(unique_traps.len(), MAX_TRAPS);
         assert!(unique_dropped > 0);
@@ -7794,7 +7803,7 @@ mod tests {
             .map(|i| Case::new(vec!["dup".into(), i.to_string()]))
             .collect();
         dup_bases.push(Case::new(vec!["tail".into(), "hello".into()]));
-        let (dup_traps, dup_dropped) = trap_cases(&dup_bases, &BTreeSet::new());
+        let (dup_traps, dup_dropped) = trap_cases(&dup_bases, &[]);
         assert_eq!(dup_dropped, 0);
         assert!(dup_traps.iter().any(|c| c.args[0] == "tail"));
         let keys: BTreeSet<_> = dup_traps.iter().map(Case::key).collect();
