@@ -5211,9 +5211,13 @@ mod source_tests {
     #[cfg(unix)]
     #[test]
     fn stamping_replaces_the_recording_instead_of_truncating_it() {
-        let dir = std::env::temp_dir().join(format!("ra-stamp-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // A folder of this test's own: `create_dir` refuses one an earlier run left behind.
+        let dir = (0..)
+            .map(|n| {
+                std::env::temp_dir().join(format!("ra-stamp-atomic-{}-{n}", std::process::id()))
+            })
+            .find(|dir| std::fs::create_dir(dir).is_ok())
+            .unwrap();
         let out = dir.join("cases.jsonl");
         let held = dir.join("held.jsonl");
         let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n";

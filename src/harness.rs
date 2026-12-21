@@ -1338,8 +1338,8 @@ pub fn record_exploring(
             crate::report::count(unanswered.len(), "input")
         );
     }
-    refuse_recorded_secrets(&out, previous, unicode_env())?;
-    crate::recording::stamp_recording(&out, &cases, manifest.language)?;
+    refuse_recorded_secrets(&out, previous.clone(), unicode_env())?;
+    stamp_or_put_back(&out, &cases, manifest.language, previous)?;
     let explored = crate::explore::recorded_summaries(
         &graphs,
         &std::fs::read_to_string(&out).unwrap_or_default(),
@@ -1466,6 +1466,20 @@ fn drops(crate_dir: &Path, recorded: &Path, asked: usize) -> Result<(usize, Vec<
         input: String::new(),
     };
     Ok((asked, vec![unknown; missing]))
+}
+
+/// Stamp each recorded line with the source of its input, and put the previous recording back when
+/// that fails: the drivers have already replaced it, and an error here skips the save of
+/// `recorded-from.json`, so the new cases would stand unstamped beside the old metadata.
+fn stamp_or_put_back(
+    out: &Path,
+    cases: &[Value],
+    language: crate::lang::Lang,
+    previous: Option<Vec<u8>>,
+) -> Result<()> {
+    crate::recording::stamp_recording(out, cases, language).inspect_err(|_| {
+        restore_recording(out, previous);
+    })
 }
 
 fn restore_recording(path: &Path, previous: Option<Vec<u8>>) {
@@ -10080,4 +10094,45 @@ fn recorded_owner(line: &str) -> Option<(&'static str, String)> {
     let name = serde_json::from_str::<String>(&format!("\"{}\"", &found[2]))
         .unwrap_or_else(|_| found[2].to_string());
     Some((key, name))
+}
+
+#[cfg(all(test, unix))]
+mod stamp_tests {
+    use super::*;
+
+    /// A folder made for this test alone: `create_dir` refuses one that is already there, so an
+    /// earlier run's files are never removed.
+    fn fresh_dir(tag: &str) -> PathBuf {
+        (0..)
+            .map(|n| std::env::temp_dir().join(format!("ra-{tag}-{}-{n}", std::process::id())))
+            .find(|dir| std::fs::create_dir(dir).is_ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_stamp_that_fails_puts_the_previous_recording_back() {
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::app::read_only_folders_refuse_writes() {
+            return;
+        }
+        let dir = fresh_dir("stamp-put-back");
+        let out = dir.join(CASES);
+        let old = "{\"fn\":\"f\",\"args\":[0],\"ok\":0}\n";
+        std::fs::write(&out, "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n").unwrap();
+        // The recording can be rewritten, but no temporary file can be made beside it.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let inputs =
+            vec![json!({ "fn": "f", "args": [1], "from": { "source": "inputs", "line": 1 } })];
+        let stamped = stamp_or_put_back(
+            &out,
+            &inputs,
+            crate::lang::Lang::Ts,
+            Some(old.as_bytes().to_vec()),
+        );
+        let kept = std::fs::read_to_string(&out).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(stamped.is_err(), "the stamp could not be written");
+        assert_eq!(kept, old, "the previous recording is back");
+    }
 }
