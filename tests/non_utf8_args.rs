@@ -22,5 +22,17 @@ fn a_path_that_is_not_utf8_is_an_error_not_a_panic() {
         assert!(!stderr.contains("panicked"), "{stderr}");
         assert!(!output.status.success(), "the folder does not exist");
     }
+    // `record` saves its flags as text for `--again`: its folder is a `String`, so the parser
+    // refuses the argument and no lossy copy is ever saved.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .current_dir(&dir)
+        .arg("record")
+        .arg(bad)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(stderr.contains("invalid UTF-8"), "{stderr}");
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
