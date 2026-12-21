@@ -2239,7 +2239,8 @@ where
 /// The traps for `bases`, at most [`MAX_TRAPS`]. Traps whose key is in `recorded` (the traps the
 /// last recording kept, in the order it named them) are kept first and in that order, so
 /// recording again with more inputs fills only the room left instead of swapping out cases that
-/// were recorded and passing (#2802), and each kept trap gets its case name back.
+/// were recorded and passing (#2802). Names are assigned from the new order, so a kept trap
+/// can get another name if an earlier trap is no longer kept.
 fn trap_cases(bases: &[Case], recorded: &[String]) -> (Vec<Case>, usize) {
     let mut per_base = Vec::with_capacity(bases.len());
     for base in bases {

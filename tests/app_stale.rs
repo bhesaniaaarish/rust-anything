@@ -719,7 +719,8 @@ fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
     let first = record_with(&repo, &run, false, None, true).unwrap();
     assert_eq!(first.traps_dropped, 0, "{first:?}");
     assert!((1..300).contains(&first.traps), "{first:?}");
-    let trap_args = || -> std::collections::BTreeSet<Vec<String>> {
+    // Each recorded trap's case name and its arguments.
+    let trap_args = || -> std::collections::BTreeMap<String, Vec<String>> {
         std::fs::read_dir(app::cases_dir(&repo))
             .unwrap()
             .flatten()
@@ -732,26 +733,40 @@ fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
                         .starts_with("trap-")
             })
             .map(|p| {
+                let name = p.file_stem().unwrap().to_string_lossy().into_owned();
                 let doc: toml_edit::DocumentMut =
                     std::fs::read_to_string(p).unwrap().parse().unwrap();
-                doc["args"]
+                let args = doc["args"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|v| v.as_str().unwrap().to_string())
-                    .collect()
+                    .collect();
+                (name, args)
             })
             .collect()
     };
-    let before = trap_args();
+    let inputs_of = |named: &std::collections::BTreeMap<String, Vec<String>>| {
+        named
+            .values()
+            .cloned()
+            .collect::<std::collections::BTreeSet<Vec<String>>>()
+    };
+    let before = inputs_of(&trap_args());
     assert_eq!(before.len(), first.traps);
 
     std::fs::write(repo.join("in.jsonl"), inputs(40)).unwrap();
     let second = record_with(&repo, &run, false, None, true).unwrap();
-    let after = trap_args();
-    // The same inputs again: nothing to add, so every trap keeps its case name.
+    let second_named = trap_args();
+    let after = inputs_of(&second_named);
+    // The same inputs again: nothing to add, so every trap keeps its case name and its inputs.
     let third = record_with(&repo, &run, false, None, true).unwrap();
+    let third_named = trap_args();
     std::fs::remove_dir_all(&repo).unwrap();
+    assert_eq!(
+        second_named, third_named,
+        "an unchanged recording gave a trap another case name or other arguments"
+    );
     let renamed: Vec<_> = third
         .stale
         .iter()
