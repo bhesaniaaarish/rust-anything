@@ -1,5 +1,8 @@
 //! A C function named `self` is exported by a Rust function of another name: the crate builds,
-//! and a C caller linked against it calls `self` and gets the port's answer.
+//! and a C caller linked against it calls `self` and gets the port's answer. The link flags and the
+//! `.a` library are those of a Unix toolchain (MSVC writes a `.lib`), so the whole suite is Unix
+//! only, imports included.
+#![cfg(unix)]
 
 mod common;
 
@@ -7,8 +10,6 @@ use std::process::Command;
 
 use rust_anything::bridge;
 
-// The link flags and the `.a` library are those of a Unix toolchain; MSVC writes a `.lib`.
-#[cfg(unix)]
 #[test]
 fn a_c_caller_links_against_a_port_of_a_function_named_self() {
     if !common::have("cc") || !common::have("cargo") {
