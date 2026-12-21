@@ -2541,7 +2541,9 @@ fn is_time_only(text: &str) -> bool {
 /// format gives a date.
 fn is_time_only_format(format: &str) -> bool {
     let f = format.trim();
-    if f.chars().count() == 1 {
+    // A one-character format is a standard specifier only when it is one of these; any other
+    // letter (`H`, `h`) is a custom format of that one field, read by the rule below.
+    if f.chars().count() == 1 && f.contains(|c| "dDfFgGmMoOrRstTuUyY".contains(c)) {
         return matches!(f, "t" | "T");
     }
     let fields: String = f.chars().filter(char::is_ascii_alphabetic).collect();
@@ -6090,6 +6092,10 @@ function f(): string {
             "function F { [datetime]::Parse('12 am') }\n",
             "function F { [datetime]::ParseExact('05:30', 'mm:ss', $null) }\n",
             "function F { [datetime]::ParseExact('05.250', 'ss.fff', $null) }\n",
+            // A one-character format that is not a standard specifier is a custom format of one
+            // time field.
+            "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
+            "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
@@ -6109,6 +6115,8 @@ function f(): string {
             "function F { # [datetime]::Parse('09:00')\n}\n",
             "function F { [datetime]::ParseExact('20240229 09:00', 'yyyyMMdd HH:mm', $null) }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', $null, [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
+            "function F { [datetime]::ParseExact('2024-02-29', 'd', $null) }\n",
+            "function F { [datetime]::ParseExact('2024-02-29 09:00:00', 's', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
             "function F { [datetime]::Parse('Sat, 18 Aug 2018 07:22:16 GMT') }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', (Get-Culture), [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
@@ -6198,6 +6206,9 @@ function f(): string {
             "class S { static DateTime F() { return DateTime.Parse(\"17:30:15\"); } }",
             "class S { static DateTimeOffset F() { return DateTimeOffset.Parse(\"09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"0900\", \"HHmm\", null); } }",
+            // A one-character format that is not a standard specifier is a custom format.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"H\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"h\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture); } }",
             // A local whose name merely starts with the style is not the style, so the call still
             // reads today's date (review of #1560).
@@ -6227,6 +6238,7 @@ function f(): string {
         // A string with a date, a format with a date field or `NoCurrentDateDefault` computes.
         for code in [
             "class S { static DateTime F() { return DateTime.Parse(\"2024-02-29 09:00\"); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"2024-02-29\", \"d\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"20240229 09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"20240229 09:00\", \"yyyyMMdd HH:mm\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault); } }",
