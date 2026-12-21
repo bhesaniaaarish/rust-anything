@@ -3127,6 +3127,10 @@ pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Re
     };
     let mut saved: Value =
         serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    // Writing a key into any other JSON value panics, where reading one gives null.
+    if !saved.is_object() {
+        bail!("{} is not a JSON object", path.display());
+    }
     if saved.get("cases_hash").is_some() {
         let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
         let n = cases.lines().count();
@@ -5333,6 +5337,24 @@ mod source_tests {
             redact_from(&tests),
             json!({ "source": "tests", "file": "t.test.ts", "line": 12 })
         );
+    }
+
+    #[test]
+    fn rehashing_a_recorded_from_that_is_not_an_object_is_an_error_not_a_panic() {
+        let dir = std::env::temp_dir().join(format!("ra-rehash-array-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for body in ["[]", "3", "\"text\"", "true"] {
+            std::fs::write(dir.join(RECORDED_FROM), body).unwrap();
+            let err = rehash_cases(&dir, "", json!({ "dropped": 1, "from": 2 }))
+                .expect_err("a recording that is not an object cannot take a note");
+            assert!(err.to_string().contains("not a JSON object"), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap(),
+                body
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
