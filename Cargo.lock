@@ -999,6 +999,7 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-ruby",
  "tree-sitter-swift",
+ "unicode-ident",
 ]
 
 [[package]]

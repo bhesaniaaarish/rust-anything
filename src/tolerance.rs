@@ -103,16 +103,20 @@ pub(crate) fn values_close_with_order(
     }
 }
 
-/// Whether the character before byte `i` is a letter in any script, an ASCII digit, or `_` when
-/// `underscore`. A byte test would miss a letter such as `é`, whose last byte is not ASCII, and
-/// read the digits after it as a number of their own. Other numeric characters (`²`, `½`) are not
-/// letters, so a number after them is still compared, as before. `i` is the position of an ASCII
-/// byte, so a boundary.
+/// Whether the character before byte `i` can continue an identifier (Unicode `XID_Continue`:
+/// letters, combining marks and decimal digits of any script), with `_` only when `underscore`. A
+/// byte test would miss a letter such as `é`, whose last byte is not ASCII, and read the digits
+/// after it as a number of their own; the combining accent of a decomposed `é` is part of the word
+/// too. `²` and `½` are numbers but not decimal digits, so a number after them is still compared,
+/// as before. `i` is the position of an ASCII byte, so a boundary.
 fn after_word_char(line: &str, i: usize, underscore: bool) -> bool {
-    line[..i]
-        .chars()
-        .next_back()
-        .is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit() || (underscore && c == '_'))
+    line[..i].chars().next_back().is_some_and(|c| {
+        if c == '_' {
+            underscore
+        } else {
+            unicode_ident::is_xid_continue(c)
+        }
+    })
 }
 
 /// A line split into number tokens and the text between them.
@@ -435,6 +439,10 @@ mod tests {
         assert!(line_close("m²1.5", "m²1.5000000001", t));
         assert!(line_close("½1.5", "½1.5000000001", t));
         assert!(!line_close("item_12.5", "item_12.5000000001", t));
+        // A decomposed `é` (`e` and a combining accent) and a digit of another script end a word
+        // as well.
+        assert!(!line_close("cafe\u{301}1.5", "cafe\u{301}1.5000000001", t));
+        assert!(!line_close("x\u{663}1.5", "x\u{663}1.5000000001", t));
     }
 
     #[test]
