@@ -103,14 +103,16 @@ pub(crate) fn values_close_with_order(
     }
 }
 
-/// Whether the character before byte `i` is a letter or digit (or `_` when `underscore`), in any
-/// script. A byte test would miss a letter such as `é`, whose last byte is not ASCII, and read the
-/// digits after it as a number of their own. `i` is the position of an ASCII byte, so a boundary.
+/// Whether the character before byte `i` is a letter in any script, an ASCII digit, or `_` when
+/// `underscore`. A byte test would miss a letter such as `é`, whose last byte is not ASCII, and
+/// read the digits after it as a number of their own. Other numeric characters (`²`, `½`) are not
+/// letters, so a number after them is still compared, as before. `i` is the position of an ASCII
+/// byte, so a boundary.
 fn after_word_char(line: &str, i: usize, underscore: bool) -> bool {
     line[..i]
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || (underscore && c == '_'))
+        .is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit() || (underscore && c == '_'))
 }
 
 /// A line split into number tokens and the text between them.
@@ -132,8 +134,9 @@ pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
         if !starts
             || (i > 0
                 && (after_word_char(line, i, true)
-                    // A `.` belongs to a number only after a digit (`1.2.5`); `0..5` is punctuation.
-                    || (bytes[i - 1] == b'.' && i >= 2 && bytes[i - 2].is_ascii_digit())))
+                    // Digits after a `.` that follows a word (`1.2.5`, `é.5`) are part of it;
+                    // after `0..5` or `=.5` the `.` is punctuation or starts the number.
+                    || (bytes[i - 1] == b'.' && after_word_char(line, i - 1, true))))
         {
             i += 1;
             continue;
@@ -422,6 +425,16 @@ mod tests {
         // A number after a non-letter, or after a space, is still compared within the tolerance.
         assert!(line_close("café 1.5", "café 1.5000000001", t));
         assert!(line_close("€1.5", "€1.5000000001", t));
+        // Digits after the dot of a word are part of it too, also with an exponent that would
+        // bring the two tokens within the tolerance.
+        assert!(!line_close("é.5", "é.5000000001e-9", t));
+        assert!(!line_close("e.5", "e.5000000001e-9", t));
+        assert!(line_close("range 0..5", "range 0..5.0000000001", t));
+        assert!(line_close("x=.5", "x=.5000000001", t));
+        // `²` and `½` are numeric but not letters: the number after them is still compared.
+        assert!(line_close("m²1.5", "m²1.5000000001", t));
+        assert!(line_close("½1.5", "½1.5000000001", t));
+        assert!(!line_close("item_12.5", "item_12.5000000001", t));
     }
 
     #[test]
