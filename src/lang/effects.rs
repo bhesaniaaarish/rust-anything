@@ -2485,12 +2485,14 @@ fn csharp_time_only(raw: &str, code: &str) -> Option<String> {
                         // A format built by concatenation is not one format: `"HH:mm" + " yyyyMMdd"`
                         // reads a date too, and the first literal alone would call it time-only
                         // (review of #1560).
+                        // The literal is C# source: `"\u0079"` is the format `y`, so its escapes are
+                        // read first, and one this cannot read leaves the format unknown.
                         Some((format, after_format))
                             if after_format
                                 .trim_start_matches(char::is_whitespace)
                                 .starts_with([',', ')']) =>
                         {
-                            is_time_only_format(format)
+                            csharp_unescape(format).is_some_and(|f| is_time_only_format(&f))
                         }
                         Some(_) => false,
                         None => is_time_only(value),
@@ -2505,6 +2507,54 @@ fn csharp_time_only(raw: &str, code: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The text of a regular C# string literal's body: `\u0079` is `y`, `\\` is `\`. `None` for an
+/// escape it cannot read.
+fn csharp_unescape(body: &str) -> Option<String> {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let hex = |chars: &mut std::str::Chars, min: usize, max: usize| {
+            let digits: String = chars
+                .clone()
+                .take(max)
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
+            if digits.len() < min {
+                return None;
+            }
+            for _ in 0..digits.len() {
+                chars.next();
+            }
+            u32::from_str_radix(&digits, 16)
+                .ok()
+                .and_then(char::from_u32)
+        };
+        out.push(match chars.next()? {
+            'u' => hex(&mut chars, 4, 4)?,
+            'U' => hex(&mut chars, 8, 8)?,
+            'x' => hex(&mut chars, 1, 4)?,
+            '\'' => '\'',
+            '"' => '"',
+            '\\' => '\\',
+            '0' => '\0',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            'e' => '\u{1b}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\u{b}',
+            _ => return None,
+        });
+    }
+    Some(out)
 }
 
 /// The string literal that starts `rest` (a tail of `code`), read from `raw` at the same place,
@@ -2556,6 +2606,10 @@ fn is_time_only_format(format: &str) -> bool {
     if format.chars().count() == 1 {
         return matches!(format, "t" | "T");
     }
+    // An empty format throws `FormatException`.
+    if format.is_empty() {
+        return false;
+    }
     // .NET fills in today's date for any custom format without a date field, whatever else it
     // reads: `mm:ss`, `ss.fff`, `FFF` and `t ` alike (issue #1456). Quoted text and an escaped
     // character are literals, not fields (`'d'H` reads the hour only).
@@ -2564,6 +2618,10 @@ fn is_time_only_format(format: &str) -> bool {
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
+            // A backslash escapes the next character inside quotes too (`'\''`).
+            (Some(_), '\\') => {
+                chars.next();
+            }
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
@@ -6156,6 +6214,10 @@ function f(): string {
             // A bare `H` or `h` is read as a standard specifier and throws `FormatException`.
             "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
             "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
+            // An escaped quote inside quoted text does not end it: `yyyyMMdd` is a date.
+            "function F { [datetime]::ParseExact(\"'20240229\", \"'\\''yyyyMMdd\", $null) }\n",
+            // An empty format throws `FormatException`.
+            "function F { [datetime]::ParseExact('9', '', $null) }\n",
             // The format is more than its first literal.
             "function F { [datetime]::ParseExact('9 20240229', 'H ' + 'yyyyMMdd', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
@@ -6251,6 +6313,8 @@ function f(): string {
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%H\", null); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%h\", null); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"5 \", \"s \", null); } }",
+            // An escape C# reads into a time field.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9 \", \"\\u0048 \", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture); } }",
             // A local whose name merely starts with the style is not the style, so the call still
             // reads today's date (review of #1560).
@@ -6284,6 +6348,10 @@ function f(): string {
             // A bare `H` or `h` throws `FormatException`; it reads no clock.
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"H\", null); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"h\", null); } }",
+            // C# reads `\u0079` as `y` before .NET reads the format.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"2024\", \"\\u0079\\u0079\\u0079\\u0079\", null); } }",
+            // An empty format throws.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"20240229 09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"20240229 09:00\", \"yyyyMMdd HH:mm\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault); } }",
