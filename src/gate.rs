@@ -1569,8 +1569,12 @@ fn split_names(scan: &Scan) -> Vec<(usize, String)> {
                 .map(|(_, s)| s.as_str())
                 .collect();
             out.push((scan.strings[k].0, joined));
+            k = end + 1;
+        } else {
+            // The last literal of a comma run that joins nothing may start a `+` run:
+            // `f("a", "ca" + "ses.jsonl")`.
+            k = end;
         }
-        k = end + 1;
     }
     out
 }
@@ -8187,6 +8191,9 @@ mod guard_tests {
         for port in [
             "pub fn f(x: f64) -> f64 { let _ = std::fs::read(concat!(\"dir/\", \"ca\", \"ses.jsonl\")); x * 2.0 }\n",
             "pub fn f(x: f64) -> f64 { let _ = std::fs::read(String::from(\"dir/ca\") + \"ses.jsonl\" + \".bak\"); x * 2.0 }\n",
+            // A `+` run that starts at the last literal of a list of arguments.
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", String::from(\"ca\") + \"ses.jsonl\"); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", \"ca\".to_owned() + \"ses.jsonl\"); x * 2.0 }\n",
         ] {
             let check = literals(&dir, &m, port);
             assert!(
