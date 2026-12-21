@@ -2574,14 +2574,15 @@ fn csharp_unescape(body: &str) -> Option<String> {
 
 /// The text of a double-quoted PowerShell string's body: `` `u{79} `` is `y`, `` `t `` a tab, and
 /// a backtick before any other character is that character. `None` for an escape it cannot read.
-/// A string with `$` may expand a variable, which no scan can read.
+/// A `$` that no backtick escapes may expand a variable, which no scan can read (`None`); an
+/// escaped one (`` `$ ``) is the character.
 fn powershell_unescape(body: &str) -> Option<String> {
-    if body.contains('$') {
-        return None;
-    }
     let mut out = String::with_capacity(body.len());
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
+        if c == '$' {
+            return None;
+        }
         if c != '`' {
             out.push(c);
             continue;
@@ -2654,8 +2655,9 @@ fn is_time_only_format(format: &str) -> bool {
     // .NET reads a format of one character as a standard specifier, whatever the character:
     // `t` and `T` are times, the others give a date or throw `FormatException` (a bare `H`). The
     // length is that of the format as written, so `"H "` and `"%H"` are custom formats of one time
-    // field, read by the rule below; trimming first made `"m "` the standard `m`.
-    if format.chars().count() == 1 {
+    // field, read by the rule below; trimming first made `"m "` the standard `m`. .NET counts
+    // UTF-16 units, so one character outside the BMP is two: a custom format with no date field.
+    if format.encode_utf16().count() == 1 {
         return matches!(format, "t" | "T");
     }
     // An empty format throws `FormatException`.
@@ -2672,21 +2674,27 @@ fn is_time_only_format(format: &str) -> bool {
         match (quote, c) {
             // A backslash escapes the next character inside quotes too (`'\''`).
             (Some(_), '\\') => {
-                chars.next();
+                if chars.next().is_none() {
+                    return false;
+                }
             }
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
             // `%` makes the next character a format of its own; `%%` and a `%` at the end throw.
             (None, '%') if matches!(chars.clone().next(), None | Some('%')) => return false,
+            // A backslash with nothing after it throws.
             (None, '\\') => {
-                chars.next();
+                if chars.next().is_none() {
+                    return false;
+                }
             }
             (None, c) if c.is_ascii_alphabetic() => fields.push(c),
             _ => {}
         }
     }
-    !fields.contains(['d', 'M', 'y', 'g'])
+    // A quote that never closes throws (`"'y"`).
+    quote.is_none() && !fields.contains(['d', 'M', 'y', 'g'])
 }
 
 /// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
@@ -6355,6 +6363,48 @@ function f(): string {
             "<?php\nfunction home(string $sub): string {\n    return getenv ('HOME') . \"/\" . $sub;\n}\n",
         );
         assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![3]));
+    }
+
+    /// Formats .NET refuses (a trailing backslash, a quote that never closes) read no clock, and
+    /// ones it takes (`` `$ `` in a PowerShell string, one character of two UTF-16 units) do.
+    #[test]
+    fn dotnet_formats_that_throw_or_parse_are_told_apart() {
+        use crate::risks::Risk;
+        assert!(!is_time_only_format("\\M\\"));
+        assert!(!is_time_only_format("'\\"));
+        assert!(!is_time_only_format("'y"));
+        assert!(!is_time_only_format("H\"m"));
+        assert!(is_time_only_format("'y'"));
+        assert!(is_time_only_format("\\MH"));
+        // One scalar of two UTF-16 units is a custom format with no date field.
+        assert!(is_time_only_format("\u{1F600}"));
+        assert!(!is_time_only_format("d"));
+        assert_eq!(powershell_unescape("HH`$").as_deref(), Some("HH$"));
+        assert_eq!(powershell_unescape("HH$x"), None);
+        // `` `$ `` is a literal dollar sign: the format is `HH$`, with no date field.
+        let code = "function F { [datetime]::ParseExact('09$', \"HH`$\", $null) }\n";
+        let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "{code}"
+        );
+        for code in [
+            // A backslash with nothing after it, and a quote that never closes, throw.
+            "function F { [datetime]::ParseExact('M', '\\M\\', $null) }\n",
+            "function F { [datetime]::ParseExact('y', \"'y\", $null) }\n",
+            // A `$` that expands a variable cannot be read.
+            "function F { [datetime]::ParseExact('09', \"HH$x\", $null) }\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+            assert!(!facts.risks.contains_key(&Risk::ClockAndRandom), "{code}");
+        }
+        let facts = crate::lang::scan(
+            Lang::Csharp,
+            "Stamp.cs",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"x\", \"\\uD83D\\uDE00\", null); } }",
+        );
+        assert_eq!(facts.risks.get(&Risk::ClockAndRandom), Some(&vec![1]));
     }
 
     /// `DateTime.Parse("09:00")` fills in today's date from the clock, as
