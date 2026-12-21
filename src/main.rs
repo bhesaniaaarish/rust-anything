@@ -1943,9 +1943,12 @@ fn command_line() -> Vec<String> {
         .collect()
 }
 
-/// Whether every argument is UTF-8 text, so that `command_line` gave it back unchanged.
+/// Whether every argument is UTF-8 text, so that `command_line` gave it back unchanged. The
+/// program's own path is not an argument, as in `command_line`.
 fn command_line_is_text() -> bool {
-    std::env::args_os().all(|arg| arg.to_str().is_some())
+    std::env::args_os()
+        .skip(1)
+        .all(|arg| arg.to_str().is_some())
 }
 
 fn main() -> ExitCode {

@@ -2221,6 +2221,60 @@ fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
     assert!(!again.status.success(), "{again:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn record_run_from_a_path_that_is_not_utf8_still_saves_its_invocation() {
+    use std::os::unix::ffi::OsStrExt;
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "again-exe-non-utf8",
+        &[
+            (
+                "package.json",
+                "{\"name\": \"inv\", \"type\": \"module\"}\n",
+            ),
+            (
+                "inv.ts",
+                "export function inverse(x: number): number {\n  if (x === 0) throw new RangeError('zero')\n  return 1 / x\n}\n",
+            ),
+        ],
+    );
+    // The program's own path is not one of its arguments: a copy of the binary under a name
+    // that is not UTF-8 still saves the flags it was given.
+    let exe = root.join(std::ffi::OsStr::from_bytes(b"rust-anything\xff"));
+    std::fs::copy(env!("CARGO_BIN_EXE_rust-anything"), &exe).unwrap();
+    let run = |args: &[&str]| {
+        // The environment `common::cli` sets up, on the copy.
+        let mut copy = std::process::Command::new(&exe);
+        for (key, value) in common::cli().get_envs() {
+            match value {
+                Some(value) => copy.env(key, value),
+                None => copy.env_remove(key),
+            };
+        }
+        copy.current_dir(&root).args(args).output().unwrap()
+    };
+    let bridged = run(&["bridge", ".", "inv.ts", "--out", "port"]);
+    assert!(bridged.status.success(), "{bridged:?}");
+    let recorded = run(&["record", "port", "--count", "3"]);
+    let saved: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("port").join(recording::RECORDED_FROM))
+            .unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    std::fs::remove_dir_all(&root).unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(recorded.status.success(), "{recorded:?}");
+    assert!(!stderr.contains("not saved"), "{stderr}");
+    assert_eq!(
+        saved["invocation"]["args"],
+        serde_json::json!(["record", "port", "--count", "3"]),
+        "{saved}"
+    );
+}
+
 #[test]
 fn record_saves_its_invocation_and_record_again_repeats_it() {
     if !common::have("node") {
