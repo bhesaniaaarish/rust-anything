@@ -8011,8 +8011,14 @@ mod guard_tests {
         let mut seen = 0;
         for entry in std::fs::read_dir(demo).unwrap() {
             let dir = entry.unwrap().path();
-            if !dir.join("Cargo.toml").is_file() {
+            // The macOS job gates `demo/fixtures/*-rs`: the same directories, each one a crate.
+            let name = dir.file_name().unwrap().as_encoded_bytes();
+            if name.starts_with(b".") || !name.ends_with(b"-rs") {
                 continue;
+            }
+            match std::fs::symlink_metadata(dir.join("Cargo.toml")) {
+                Ok(_) => {}
+                Err(e) => panic!("{dir:?}: cannot read Cargo.toml: {e}"),
             }
             let manifest = Manifest::load(&dir).unwrap_or_else(|e| panic!("{dir:?}: {e:#}"));
             let check = size_check(&dir, &manifest, &mut Vec::new())
