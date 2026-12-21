@@ -1477,8 +1477,21 @@ fn stamp_or_put_back(
     language: crate::lang::Lang,
     previous: Option<Vec<u8>>,
 ) -> Result<()> {
-    crate::recording::stamp_recording(out, cases, language).inspect_err(|_| {
-        restore_recording(out, previous);
+    crate::recording::stamp_recording(out, cases, language).map_err(|error| {
+        // Through a temporary file where the folder takes one; in place where it does not, which
+        // is the case that made the stamp fail.
+        let put_back = match previous {
+            Some(bytes) => crate::setup::write_bytes(out, &bytes)
+                .or_else(|_| std::fs::write(out, &bytes).map_err(anyhow::Error::from)),
+            None => std::fs::remove_file(out).map_err(anyhow::Error::from),
+        };
+        match put_back {
+            Ok(()) => error,
+            Err(e) => error.context(format!(
+                "and the previous recording could not be put back in {}: {e:#}",
+                out.display()
+            )),
+        }
     })
 }
 
@@ -10105,7 +10118,11 @@ mod stamp_tests {
     fn fresh_dir(tag: &str) -> PathBuf {
         (0..)
             .map(|n| std::env::temp_dir().join(format!("ra-{tag}-{}-{n}", std::process::id())))
-            .find(|dir| std::fs::create_dir(dir).is_ok())
+            .find(|dir| match std::fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(e) => panic!("creating {}: {e}", dir.display()),
+            })
             .unwrap()
     }
 

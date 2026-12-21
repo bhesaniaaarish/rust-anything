@@ -5216,7 +5216,11 @@ mod source_tests {
             .map(|n| {
                 std::env::temp_dir().join(format!("ra-stamp-atomic-{}-{n}", std::process::id()))
             })
-            .find(|dir| std::fs::create_dir(dir).is_ok())
+            .find(|dir| match std::fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(e) => panic!("creating {}: {e}", dir.display()),
+            })
             .unwrap();
         let out = dir.join("cases.jsonl");
         let held = dir.join("held.jsonl");
