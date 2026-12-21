@@ -1530,8 +1530,8 @@ fn split_names(scan: &Scan) -> Vec<(usize, String)> {
             r"^(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*\+(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*$",
         ),
         regex::Regex::new(r"^\s*,\s*$"),
-        regex::Regex::new(r"(?:(concat\s*!\s*[(\[{])|\[)\s*$"),
-        regex::Regex::new(r"^\s*,?\s*\]\s*\.\s*concat\s*\(\s*\)"),
+        regex::Regex::new(r"(?:(\bconcat\s*!\s*[(\[{])|\[)\s*$"),
+        regex::Regex::new(r"^\s*,?\s*\](?:\s*\))*\s*\.\s*concat\s*\(\s*\)"),
     ) else {
         return Vec::new();
     };
@@ -8183,6 +8183,8 @@ mod guard_tests {
             "pub fn f(x: f64) -> f64 { x * 2.0 }\n",
             "pub fn f(x: f64) -> (f64, &'static str, &'static str) { (x * 2.0, \"ca\", \"ses.jsonl\") }\n",
             "pub fn f(x: f64) -> f64 { let _ = [\"ca\", \"ses.jsonl\"]; x * 2.0 }\n",
+            // A macro whose name only ends in `concat` keeps its arguments apart.
+            "macro_rules! no_concat { ($a:expr, $b:expr) => { ($a, $b) }; }\npub fn f(x: f64) -> f64 { let _ = no_concat!(\"ca\", \"ses.jsonl\"); x * 2.0 }\n",
         ] {
             let clean = literals(&dir, &m, port);
             assert!(clean.passed, "{port}: {clean:?}");
@@ -8191,6 +8193,8 @@ mod guard_tests {
         for port in [
             "pub fn f(x: f64) -> f64 { let _ = std::fs::read(concat!(\"dir/\", \"ca\", \"ses.jsonl\")); x * 2.0 }\n",
             "pub fn f(x: f64) -> f64 { let _ = std::fs::read(String::from(\"dir/ca\") + \"ses.jsonl\" + \".bak\"); x * 2.0 }\n",
+            // An array in parentheses.
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(([\"ca\", \"ses.jsonl\"]).concat()); x * 2.0 }\n",
             // A `+` run that starts at the last literal of a list of arguments.
             "pub fn f(x: f64) -> f64 { let _ = (\"a\", String::from(\"ca\") + \"ses.jsonl\"); x * 2.0 }\n",
             "pub fn f(x: f64) -> f64 { let _ = (\"a\", \"ca\".to_owned() + \"ses.jsonl\"); x * 2.0 }\n",
