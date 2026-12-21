@@ -3024,7 +3024,9 @@ pub(crate) fn stamp_recording(
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
     if let Some(stamped) = stamp_sources(&text, inputs, language) {
-        std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
+        // Through a temporary file: writing in place empties the recording first, so a run stopped
+        // in between would lose every case.
+        crate::setup::write(out, &stamped).with_context(|| format!("writing {}", out.display()))?;
     }
     Ok(())
 }
@@ -5204,6 +5206,34 @@ mod source_tests {
         );
         assert_eq!(with_from("[1]", &from), "[1]");
         assert_eq!(with_from("{not json}", &from), "{not json}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stamping_replaces_the_recording_instead_of_truncating_it() {
+        let dir = std::env::temp_dir().join(format!("ra-stamp-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("cases.jsonl");
+        let held = dir.join("held.jsonl");
+        let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n";
+        std::fs::write(&out, text).unwrap();
+        // A second name for the same file sees an in-place rewrite, and keeps the old bytes when
+        // the recording is replaced through a temporary file.
+        std::fs::hard_link(&out, &held).unwrap();
+        let inputs =
+            vec![json!({ "fn": "f", "args": [1], "from": { "source": "inputs", "line": 1 } })];
+        stamp_recording(&out, &inputs, crate::lang::Lang::Ts).unwrap();
+        let stamped = std::fs::read_to_string(&out).unwrap();
+        let kept = std::fs::read_to_string(&held).unwrap();
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            stamped.contains(r#""from":{"source":"inputs","line":1}"#),
+            "{stamped}"
+        );
+        assert_eq!(kept, text, "the recording was rewritten in place");
+        assert_eq!(leftovers, 2, "a temporary file was left behind");
     }
 
     #[test]
