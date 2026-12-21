@@ -8005,18 +8005,20 @@ mod guard_tests {
     #[test]
     fn the_demo_ports_fit_their_size_check() {
         // The demo and macos CI jobs gate these crates; a port that grows past `size` fails
-        // them, so catch it here first.
+        // them, so catch it here first. Every crate must load and be measured, so a fixture
+        // the check cannot see fails here instead of being skipped.
         let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo/fixtures");
         let mut seen = 0;
         for entry in std::fs::read_dir(demo).unwrap() {
             let dir = entry.unwrap().path();
-            let Ok(manifest) = Manifest::load(&dir) else {
+            if !dir.join("Cargo.toml").is_file() {
                 continue;
-            };
-            if let Some(check) = size_check(&dir, &manifest, &mut Vec::new()) {
-                assert!(check.passed, "{dir:?}: {}", check.detail);
-                seen += 1;
             }
+            let manifest = Manifest::load(&dir).unwrap_or_else(|e| panic!("{dir:?}: {e:#}"));
+            let check = size_check(&dir, &manifest, &mut Vec::new())
+                .unwrap_or_else(|| panic!("{dir:?}: no source lines to measure"));
+            assert!(check.passed, "{dir:?}: {}", check.detail);
+            seen += 1;
         }
         assert!(seen >= 5, "{seen}");
     }
