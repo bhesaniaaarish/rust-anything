@@ -3117,20 +3117,37 @@ fn verified_minimize_hashes(
         .then(|| (cases_hash(prior, prior_n), cases_hash(cases, after_n)))
 }
 
+/// The parsed `recorded-from.json` of a crate, `None` when it cannot be read (a recording made
+/// before it existed). A file that is not JSON, or is JSON that cannot take a note (anything but
+/// an object or `null`), is an error that names the file.
+fn saved_recorded_from(crate_dir: &Path) -> Result<Option<Value>> {
+    let path = crate_dir.join(RECORDED_FROM);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let saved: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    // Writing a key into any other JSON value panics, where reading one gives null.
+    if !(saved.is_object() || saved.is_null()) {
+        bail!("{} is not a JSON object", path.display());
+    }
+    Ok(Some(saved))
+}
+
+/// Checks that [`rehash_cases`] will be able to save its note, so `cases --minimize --write` can
+/// refuse before it replaces `cases.jsonl`.
+pub(crate) fn check_rehashable(crate_dir: &Path) -> Result<()> {
+    saved_recorded_from(crate_dir).map(|_| ())
+}
+
 /// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
 /// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
 /// hashed stays without a hash.
 pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(mut saved) = saved_recorded_from(crate_dir)? else {
         return Ok(());
     };
-    let mut saved: Value =
-        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
-    // Writing a key into any other JSON value panics, where reading one gives null.
-    if !saved.is_object() {
-        bail!("{} is not a JSON object", path.display());
-    }
     if saved.get("cases_hash").is_some() {
         let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
         let n = cases.lines().count();
@@ -5349,6 +5366,7 @@ mod source_tests {
             let err = rehash_cases(&dir, "", json!({ "dropped": 1, "from": 2 }))
                 .expect_err("a recording that is not an object cannot take a note");
             assert!(err.to_string().contains("not a JSON object"), "{err}");
+            assert!(err.to_string().contains(RECORDED_FROM), "{err}");
             assert_eq!(
                 std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap(),
                 body
