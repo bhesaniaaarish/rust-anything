@@ -198,14 +198,19 @@ fn ident(name: &str) -> String {
 }
 
 /// A C function's name as a Rust identifier: `r#mod` for a keyword, which still exports the symbol
-/// `mod`. Names `rust_ident` would rename (`self` to `self_`) are kept as written, since a renamed
-/// function would export another symbol.
+/// `mod`. The five names that cannot be raw identifiers (`self`, `Self`, `super`, `crate`, `_`)
+/// are renamed (`self_`), and [`export_attr`] keeps their C symbol.
 fn fn_ident(name: &str) -> String {
-    let id = ident(name);
-    if id.starts_with("r#") {
-        id
+    ident(name)
+}
+
+/// The attribute that exports `f` under its C name: `no_mangle` when the Rust function carries the
+/// name, `export_name` when it had to be renamed.
+fn export_attr(name: &str) -> String {
+    if fn_ident(name).trim_start_matches("r#") == name {
+        "#[unsafe(no_mangle)]".to_string()
     } else {
-        name.to_string()
+        format!("#[unsafe(export_name = \"{name}\")]")
     }
 }
 
@@ -377,7 +382,9 @@ fn lazy(port: &crate::codegen::PortApi, f: &ExportedFn, p: &Param) -> bool {
         && port
             .functions
             .iter()
-            .find(|g| g.rust_name.trim_start_matches("r#") == f.name)
+            .find(|g| {
+                g.rust_name.trim_start_matches("r#") == fn_ident(&f.name).trim_start_matches("r#")
+            })
             .and_then(|g| g.params.iter().find(|(name, _)| *name == ident(&p.name)))
             .is_some_and(|(_, ty)| ty.contains("CChars"))
 }
@@ -751,7 +758,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
             "\n/// `{prototype}` (`{}:{}`).\n\
              #[cfg(not(feature = \"shadow\"))]\n\
              // SAFETY: exported under the C name it replaces: link it instead of the original object.\n\
-             #[unsafe(no_mangle)]\npub extern \"C\" fn {rust_name}({params}){ret} {{\n    {body}\n}}\n\n\
+             {export}\npub extern \"C\" fn {rust_name}({params}){ret} {{\n    {body}\n}}\n\n\
              /// `{name}` as `rust_anything_{name}`, for shadow builds beside the original.\n\
              // SAFETY: a name no C code defines.\n\
              #[unsafe(no_mangle)]\npub extern \"C\" fn rust_anything_{name}({params}){ret} {{\n    {body}\n}}",
@@ -759,6 +766,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
             f.line,
             name = f.name,
             rust_name = fn_ident(&f.name),
+            export = export_attr(&f.name),
             params = params.join(", "),
         );
     }
@@ -1217,6 +1225,42 @@ mod tests {
         assert!(lib.contains("port::r#mod("), "{lib}");
         assert!(!lib.contains("port::mod("), "{lib}");
         assert!(lib.contains("fn rust_anything_mod("), "{lib}");
+    }
+
+    #[test]
+    fn a_function_named_self_keeps_its_symbol_under_a_legal_identifier() {
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "m.c".into(),
+            language: crate::lang::Lang::C,
+            kind: crate::bridge::Kind::CAbi,
+            crate_name: "m-rs".into(),
+            exports: crate::lang::c::exports("m.c", "int self(int v) { return v; }"),
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let port = port_rs(&m);
+        assert!(port.contains("pub fn self_("), "{port}");
+        assert!(!port.contains("pub fn self("), "{port}");
+        let lib = lib_rs(&m, &port);
+        // The C symbol stays `self`, under a Rust name that compiles.
+        assert!(
+            lib.contains("#[unsafe(export_name = \"self\")]\npub extern \"C\" fn self_("),
+            "{lib}"
+        );
+        assert!(lib.contains("port::self_("), "{lib}");
+        assert!(!lib.contains("fn self("), "{lib}");
+        assert!(lib.contains("fn rust_anything_self("), "{lib}");
     }
 
     #[test]
