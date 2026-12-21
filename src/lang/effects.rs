@@ -2404,10 +2404,10 @@ fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
                     .map(|r| &r[r.len() - ws(r)..]);
                 match next.and_then(|r| literal_at(raw, code, r)) {
                     // A format built by concatenation (`'H ' + 'yyyyMMdd'`) is not the first
-                    // literal alone, as in C#.
+                    // literal alone, as in C#. A backtick continues the line.
                     Some((format, after_format))
                         if after_format
-                            .trim_start_matches(char::is_whitespace)
+                            .trim_start_matches(|c: char| c.is_whitespace() || c == '`')
                             .starts_with([',', ')']) =>
                     {
                         is_time_only_format(format)
@@ -2545,9 +2545,9 @@ fn is_time_only(text: &str) -> bool {
     b.contains(&b':') || meridiem
 }
 
-/// Whether a .NET date format reads a time and no date: `HH:mm`, `HHmm`, `h:mm tt`, or the
-/// standard `t` and `T`. A day, month or year field (`d`, `M`, `y`) or any other standard
-/// format gives a date.
+/// Whether a .NET date format reads no date, so the parse fills in today's: `HH:mm`, `HHmm`,
+/// `h:mm tt`, `t `, or the standard `t` and `T`. A day, month, year or era field (`d`, `M`, `y`,
+/// `g`) or any other standard format gives a date.
 fn is_time_only_format(format: &str) -> bool {
     // .NET reads a format of one character as a standard specifier, whatever the character:
     // `t` and `T` are times, the others give a date or throw `FormatException` (a bare `H`). The
@@ -2556,10 +2556,25 @@ fn is_time_only_format(format: &str) -> bool {
     if format.chars().count() == 1 {
         return matches!(format, "t" | "T");
     }
-    let fields: String = format.chars().filter(char::is_ascii_alphabetic).collect();
-    // Any time field counts, not only the hour: `mm:ss` and `ss.fff` read a time and no date
-    // (issue #1456). `d`, `M`, `y` and `g` still make it a date.
-    !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h', 'm', 's', 'f'])
+    // .NET fills in today's date for any custom format without a date field, whatever else it
+    // reads: `mm:ss`, `ss.fff`, `FFF` and `t ` alike (issue #1456). Quoted text and an escaped
+    // character are literals, not fields (`'d'H` reads the hour only).
+    let mut fields = String::new();
+    let mut quote = None;
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => {
+                chars.next();
+            }
+            (None, c) if c.is_ascii_alphabetic() => fields.push(c),
+            _ => {}
+        }
+    }
+    !fields.contains(['d', 'M', 'y', 'g'])
 }
 
 /// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
@@ -6108,6 +6123,13 @@ function f(): string {
             "function F { [datetime]::ParseExact('9', '%h', $null) }\n",
             "function F { [datetime]::ParseExact('9 ', 'H ', $null) }\n",
             "function F { [datetime]::ParseExact('5 ', 'm ', $null) }\n",
+            // Any custom format without a date field takes today's date: the meridiem, `F`,
+            // and a date letter in quotes.
+            "function F { [datetime]::ParseExact('A ', 't ', $null) }\n",
+            "function F { [datetime]::ParseExact('500', 'FFF', $null) }\n",
+            "function F { [datetime]::ParseExact('d9', \"'d'H\", $null) }\n",
+            // A backtick continues the line before the next argument.
+            "function F { [datetime]::ParseExact('09:00', 'HH:mm' `\n, $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
@@ -6132,8 +6154,6 @@ function f(): string {
             // A bare `H` or `h` is read as a standard specifier and throws `FormatException`.
             "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
             "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
-            // A space makes `t` custom, and `t` alone is the meridiem, not a time field.
-            "function F { [datetime]::ParseExact('A ', 't ', $null) }\n",
             // The format is more than its first literal.
             "function F { [datetime]::ParseExact('9 20240229', 'H ' + 'yyyyMMdd', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
