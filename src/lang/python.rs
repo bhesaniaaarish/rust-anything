@@ -5665,6 +5665,12 @@ mod tests {
                 "pybytes", "pybytes", "pybytes", "pybytes", "string", "string"
             ]
         );
+        // An unannotated parameter with a default is optional, so the port takes an `Option` and
+        // an explicit `None` from Python is accepted, as it is for every other default.
+        assert_eq!(
+            crate::bridge::param_type(&fns[0].params[0]).rust(),
+            "Option<Vec<u8>>"
+        );
     }
 
     #[test]
