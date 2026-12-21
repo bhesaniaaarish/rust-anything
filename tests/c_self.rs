@@ -7,6 +7,8 @@ use std::process::Command;
 
 use rust_anything::bridge;
 
+// The link flags and the `.a` library are those of a Unix toolchain; MSVC writes a `.lib`.
+#[cfg(unix)]
 #[test]
 fn a_c_caller_links_against_a_port_of_a_function_named_self() {
     if !common::have("cc") || !common::have("cargo") {
