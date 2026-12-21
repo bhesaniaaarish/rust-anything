@@ -2300,9 +2300,16 @@ fn run() -> Result<ExitCode> {
             // A path that is not UTF-8 (`--inputs`, a `PathBuf`) would be saved with U+FFFD in
             // place of its bytes, and `--again` would read another file: save nothing instead.
             if !command_line_is_text() {
+                // An earlier recording's flags may still be there (`--module` keeps the
+                // fingerprint, and with it the file, from being written again).
+                let forgot = rust_anything::recording::forget_invocation(&crate_dir);
                 eprintln!(
                     "warning: an argument is not UTF-8 text, so the flags of this recording are not \
-                     saved and `record --again` will not find them"
+                     saved and `record --again` will not find them{}",
+                    forgot
+                        .err()
+                        .map(|e| format!(" (and the earlier flags could not be removed: {e:#})"))
+                        .unwrap_or_default()
                 );
             } else if let Err(e) = std::env::current_dir()
                 .map_err(anyhow::Error::from)

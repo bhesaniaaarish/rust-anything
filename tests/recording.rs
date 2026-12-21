@@ -2201,9 +2201,9 @@ fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
         .unwrap();
     let cases = std::fs::read_to_string(crate_dir.join("cases.jsonl")).unwrap_or_default();
     let saved: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(crate_dir.join(recording::RECORDED_FROM)).unwrap_or_default(),
+        &std::fs::read_to_string(crate_dir.join(recording::RECORDED_FROM)).unwrap(),
     )
-    .unwrap_or_default();
+    .unwrap();
     let again = common::cli()
         .current_dir(&crate_dir)
         .args(["record", "--again"])
@@ -2218,7 +2218,15 @@ fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
     );
     assert!(stderr.contains("not saved"), "{stderr}");
     assert!(saved["invocation"].is_null(), "{saved}");
+    assert!(
+        saved["runtime"].is_object(),
+        "the rest of the metadata is saved: {saved}"
+    );
     assert!(!again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("does not say how the recording was made"),
+        "{again:?}"
+    );
 }
 
 #[cfg(unix)]
