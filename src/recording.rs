@@ -1224,8 +1224,11 @@ fn folder_from(base: &Path, to: &Path) -> String {
 /// saved: an earlier recording's flags left there would be what `record --again` runs.
 pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        // No file holds no flags.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", path.display()))),
     };
     let mut saved: Value =
         serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
@@ -5224,6 +5227,17 @@ mod invocation_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved, json!({ "hash": "abc" }));
         assert!(again.is_err(), "{again:?}");
+    }
+
+    #[test]
+    fn a_metadata_file_that_cannot_be_read_is_an_error() {
+        let dir = crate::app::temp_dir("forget-invocation-unreadable").unwrap();
+        // A folder where the file should be: no read can succeed, for root too.
+        std::fs::create_dir(dir.join(RECORDED_FROM)).unwrap();
+        let forgot = forget_invocation(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = format!("{:#}", forgot.unwrap_err());
+        assert!(error.contains(RECORDED_FROM), "{error}");
     }
 }
 
