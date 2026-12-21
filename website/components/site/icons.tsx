@@ -55,3 +55,17 @@ export const HeartIcon = ({ className }: P) => (
     <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
   </svg>
 )
+
+export const AgentCopyIcon = ({ copied }: { copied: boolean }) => (
+  <svg {...base} className="shrink-0">
+    {copied ? (
+      <path d="m4 12 5 5L20 6" />
+    ) : (
+      <>
+        <path d="M12 7V3H9M2 12v3m20-3v3" />
+        <rect x="4" y="7" width="16" height="13" rx="4" />
+        <path d="M9 12v3m6-3v3" />
+      </>
+    )}
+  </svg>
+)

@@ -77,7 +77,12 @@ pub fn rust_literal(default: &str) -> Option<String> {
         } else if let Some(fraction) = digits.strip_prefix("-.") {
             format!("-0.{fraction}")
         } else if digits.contains('.') {
-            digits.to_string()
+            let normalized = digits.replace(".e", ".0e").replace(".E", ".0E");
+            if normalized.ends_with('.') {
+                format!("{normalized}0")
+            } else {
+                normalized
+            }
         } else {
             format!("{digits}_f64")
         });
@@ -2491,6 +2496,10 @@ mod tests {
         assert_eq!(rust_literal("0.5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal(".5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal("-.5").as_deref(), Some("-0.5"));
+        assert_eq!(rust_literal("1.e5").as_deref(), Some("1.0e5"));
+        assert_eq!(rust_literal("-1.e-3").as_deref(), Some("-1.0e-3"));
+        assert_eq!(rust_literal("1.E2").as_deref(), Some("1.0E2"));
+        assert_eq!(rust_literal("1.").as_deref(), Some("1.0"));
         assert_eq!(rust_literal("+2").as_deref(), Some("2"));
         assert_eq!(rust_literal("+.25").as_deref(), Some("0.25"));
         assert_eq!(rust_literal("++2"), None);

@@ -297,6 +297,7 @@ struct UnitBuild {
     unresolved: usize,
     /// One note per parameter decoded inside an exported function (TS/JS).
     decoded: Vec<String>,
+    unfollowed_requires: Vec<String>,
     parse_errors: usize,
     /// The files that counted in `parse_errors`.
     parse_error_files: Vec<usize>,
@@ -1413,6 +1414,11 @@ fn build(
                 }
             }
         }
+        unit.unfollowed_requires.extend(
+            f.unfollowed_requires
+                .iter()
+                .map(|line| format!("{}:{line}", file.path)),
+        );
         unit.decoded.extend(f.decoded.iter().map(|d| {
             format!(
                 "{}: `{}` is decoded inside ({}, {}:{}): {}",
@@ -1803,7 +1809,11 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
             );
         }
         Status::Blocked
-    } else if readiness < 50.0 || unit.parse_errors > 0 || high_hits > MAX_READY_HIGH_HITS {
+    } else if readiness < 50.0
+        || unit.parse_errors > 0
+        || high_hits > MAX_READY_HIGH_HITS
+        || !unit.unfollowed_requires.is_empty()
+    {
         if high_hits > MAX_READY_HIGH_HITS && readiness >= 50.0 && unit.parse_errors == 0 {
             notes.push(format!(
                 "{high_hits} places use constructs of high risk (string offsets, regex features, \
@@ -1815,6 +1825,18 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
         Status::Ready
     };
     let reasons = notes.clone();
+    if !unit.unfollowed_requires.is_empty() {
+        let at = unit
+            .unfollowed_requires
+            .iter()
+            .map(|at| format!("`{at}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        notes.push(format!(
+            "`require` builds its path when the file loads in a way analyze does not follow ({at}): \
+             check which file it loads by hand."
+        ));
+    }
     if unit.parse_errors > 0 {
         notes.push(format!(
             "{}: results for this unit are partial.",
@@ -1894,6 +1916,7 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
             && unit.workspace_deps.is_empty()
             && unit.left_out.is_empty()
             && unit.unresolved == 0
+            && unit.unfollowed_requires.is_empty()
         {
             notes.push("Leaf: imports no other unit.".into());
         }

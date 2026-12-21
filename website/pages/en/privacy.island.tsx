@@ -32,10 +32,10 @@ export default function Privacy() {
         ]}
       />
       <DataUse
-        title="You click a link to Pro, its setup page or the checkout"
+        title="You use a demo or follow a Pro, setup or checkout link"
         rows={[
-          ['Data', "The page you were on and which of those links you clicked. No cookie, ID, IP address or browser details are saved with it, and nothing is sent if your browser asks sites not to track you"],
-          ['Why', "To count which pages help people find Pro"],
+          ['Data', "The page path and the action, such as opening the sample, changing the calculator or trying the demo fix. We exclude calculator values and URL parameters. No cookie, ID, IP address or browser details are saved with it, and nothing is sent if your browser asks sites not to track you"],
+          ['Why', "To count demo interactions and see which pages help people find Pro"],
           ['How long', "Cloudflare deletes these logs within 7 days. We keep totals only"],
         ]}
       />

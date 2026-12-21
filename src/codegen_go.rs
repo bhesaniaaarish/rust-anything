@@ -9,8 +9,11 @@ use crate::ts::exports::ExportedFn;
 
 /// The result types of a Go function, without the trailing `error`, and whether it has one.
 pub fn results(f: &ExportedFn) -> (Vec<String>, bool) {
-    let text = f.native_return.as_deref().unwrap_or("()");
-    let inner = text.trim().trim_start_matches('(').trim_end_matches(')');
+    let text = f.native_return.as_deref().unwrap_or("()").trim();
+    let inner = text
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(text);
     let mut parts = split_top(inner);
     let fallible = parts.last().is_some_and(|p| p == "error");
     if fallible {
@@ -4031,5 +4034,24 @@ func main() {{
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn results_strips_only_one_outer_paren_pair() {
+        let one = ExportedFn {
+            native_return: Some("(func())".into()),
+            ..Default::default()
+        };
+        assert_eq!(results(&one), (vec!["func()".into()], false));
+        let two = ExportedFn {
+            native_return: Some("(int, func())".into()),
+            ..Default::default()
+        };
+        assert_eq!(results(&two), (vec!["int".into(), "func()".into()], false));
+        let fallible = ExportedFn {
+            native_return: Some("(func(), error)".into()),
+            ..Default::default()
+        };
+        assert_eq!(results(&fallible), (vec!["func()".into()], true));
     }
 }

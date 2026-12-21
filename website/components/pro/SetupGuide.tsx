@@ -112,7 +112,7 @@ export default function SetupGuide() {
         <p className="mt-2">Ask your agent to run this prompt.</p>
         <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
           <p className="min-w-[min(100%,16rem)] flex-1 font-mono text-sm leading-relaxed">{CHECK}</p>
-          <CopyButton text={CHECK} label="Copy prompt" />
+          <CopyButton prompt text={CHECK} label="Copy prompt" />
         </div>
         <p>
           Look for a successful <code>crate_lookup</code> call on <code>{NAME}</code> in the tool history. An answer
@@ -127,7 +127,7 @@ export default function SetupGuide() {
         </p>
         <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
           <p className="min-w-0 flex-1 basis-80 font-mono text-sm leading-relaxed [overflow-wrap:anywhere]">{SECURITY}</p>
-          <CopyButton text={SECURITY} label="Copy Security prompt" />
+          <CopyButton prompt text={SECURITY} label="Copy Security prompt" />
         </div>
         <p>
           Download each listed path with <code>security_get</code>, starting at offset 0. Follow <code>next_offset</code> until null.
@@ -147,7 +147,7 @@ export default function SetupGuide() {
         </p>
         <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
           <p className="min-w-[min(100%,16rem)] flex-1 font-mono text-sm leading-relaxed">{SKILLS}</p>
-          <CopyButton text={SKILLS} label="Copy skill prompt" />
+          <CopyButton prompt text={SKILLS} label="Copy skill prompt" />
         </div>
         <p className="mb-3">
           Already using <a className="underline underline-offset-4 hover:text-fg" href="https://github.com/actionbook/rust-skills">Actionbook Rust Skills</a>?

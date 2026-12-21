@@ -904,6 +904,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "rand(",
             "clock(",
             "clock_gettime(",
+            // Darwin's nanosecond clock beside `clock_gettime`, as in the Swift list.
+            "clock_gettime_nsec_np(",
             "gettimeofday(",
             "timespec_get(",
             "random(",
@@ -1077,7 +1079,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
             let go_raw = lang == Lang::Go && c == b'`';
             // Python and Swift/Kotlin triple quotes run to the matching triple.
             let triple = [c; 3];
-            let long = b[open..].starts_with(&triple) && c != b'`' && !csharp_verbatim;
+            let long = b[open..].starts_with(&triple)
+                && c != b'`'
+                && !csharp_verbatim
+                && lang != Lang::Powershell;
             let quote_len = if long { 3 } else { 1 };
             let mut j = open + quote_len;
             // Code inside an interpolation (`"${System.getenv("HOME")}"`, `f"{os.environ['X']}"`)
@@ -1091,6 +1096,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
                     j += 2;
                     continue;
                 }
+                if is_brace_interpolated(lang, c, b, open) && b[j..].starts_with(b"{{") {
+                    j += 2;
+                    continue;
+                }
                 if let Some(end) = interpolation_end(lang, c, b, open, j) {
                     kept.push((j, end));
                     j = end;
@@ -1099,7 +1108,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 if here_string {
                     j += 1;
                     continue;
-                } else if csharp_verbatim && b[j] == b'"' && b.get(j + 1) == Some(&b'"') {
+                } else if (csharp_verbatim || lang == Lang::Powershell)
+                    && b[j] == c
+                    && b.get(j + 1) == Some(&c)
+                {
                     j += 2;
                     continue;
                 } else if long {
@@ -1223,39 +1235,44 @@ fn regex_end(b: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+fn is_brace_interpolated(lang: Lang, quote: u8, b: &[u8], open: usize) -> bool {
+    let before = |n: usize| (open >= n).then(|| b[open - n]);
+    match lang {
+        Lang::Python if quote == b'"' || quote == b'\'' => {
+            let mut k = open;
+            while k > 0 && b[k - 1].is_ascii_alphabetic() && open - k < 3 {
+                k -= 1;
+            }
+            b[k..open].iter().any(|x| matches!(x, b'f' | b'F'))
+        }
+        Lang::Csharp if quote == b'"' => {
+            before(1) == Some(b'$')
+                || (before(1) == Some(b'@') && before(2) == Some(b'$'))
+                || (before(1) == Some(b'$') && before(2) == Some(b'@'))
+        }
+        _ => false,
+    }
+}
+
 /// Where the interpolation that starts at `at` inside the string literal opened at `open` ends
 /// (the byte after its closing bracket), when the language has one there: Kotlin and JS template
 /// `${`, Ruby `#{`, Python f-string and C# `$"` `{`, PHP `{$`, Swift `\(`, PowerShell `$(`.
 /// `None` when there is none, or when it never closes (the text is then left blanked).
 fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) -> Option<usize> {
     let rest = &b[at..];
-    let before = |n: usize| (open >= n).then(|| b[open - n]);
     let (code_from, close) = match lang {
         Lang::Kotlin if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
         Lang::Ts if quote == b'`' && rest.starts_with(b"${") => (at + 2, b'}'),
         Lang::Ruby if quote != b'\'' && rest.starts_with(b"#{") => (at + 2, b'}'),
-        Lang::Python | Lang::Csharp if quote == b'"' || quote == b'\'' => {
-            let formatted = if lang == Lang::Python {
-                // A prefix of letters before the quote that includes an `f` (`f`, `rf`, `Fr`).
-                let mut k = open;
-                while k > 0 && b[k - 1].is_ascii_alphabetic() && open - k < 3 {
-                    k -= 1;
-                }
-                b[k..open].iter().any(|x| matches!(x, b'f' | b'F'))
-            } else {
-                before(1) == Some(b'$')
-                    || (before(1) == Some(b'@') && before(2) == Some(b'$'))
-                    || (before(1) == Some(b'$') && before(2) == Some(b'@'))
-            };
-            if formatted && rest.starts_with(b"{") && !rest.starts_with(b"{{") {
+        Lang::Python | Lang::Csharp if is_brace_interpolated(lang, quote, b, open) => {
+            if rest.starts_with(b"{") && !rest.starts_with(b"{{") {
                 (at + 1, b'}')
             } else {
                 return None;
             }
         }
-        Lang::Php if quote == b'"' && (rest.starts_with(b"{$") || rest.starts_with(b"${")) => {
-            (at + 1, b'}')
-        }
+        Lang::Php if quote == b'"' && rest.starts_with(b"{$") => (at + 1, b'}'),
+        Lang::Php if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
         // In a raw string, `\#(` with as many `#` as opened it (`#"a \#(x) b"#`).
         Lang::Swift if quote == b'"' => {
             let hashes = b[..open].iter().rev().take_while(|&&x| x == b'#').count();
@@ -2352,7 +2369,9 @@ fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
 fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
     let mut hits = Vec::new();
     // Arguments may continue on the next line after `(` or `,`.
-    let ws = |s: &str| s.trim_start_matches(char::is_whitespace).len();
+    // A backtick continues the line, so between two tokens it counts as space.
+    let gap = |c: char| c.is_whitespace() || c == '`';
+    let ws = |s: &str| s.trim_start_matches(gap).len();
     for ty in ["[system.datetime]", "[datetime]"] {
         for (i, _) in code.match_indices(ty) {
             let after = &code[i + ty.len()..];
@@ -2399,11 +2418,24 @@ fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
             // `ParseExact` says what the string holds in its format; read that when it is written.
             let time_only = if exact {
                 let next = after_value
-                    .trim_start_matches(char::is_whitespace)
+                    .trim_start_matches(gap)
                     .strip_prefix(',')
                     .map(|r| &r[r.len() - ws(r)..]);
+                let double = next.is_some_and(|r| r.starts_with('"'));
                 match next.and_then(|r| literal_at(raw, code, r)) {
-                    Some((format, _)) => is_time_only_format(format),
+                    // A format built by concatenation (`'H ' + 'yyyyMMdd'`) is not the first
+                    // literal alone, as in C#. A double-quoted string is read with its escapes
+                    // first; a single-quoted one has none.
+                    Some((format, after_format))
+                        if after_format.trim_start_matches(gap).starts_with([',', ')']) =>
+                    {
+                        if double {
+                            powershell_unescape(format).is_some_and(|f| is_time_only_format(&f))
+                        } else {
+                            is_time_only_format(format)
+                        }
+                    }
+                    Some(_) => false,
                     None => is_time_only(value),
                 }
             } else {
@@ -2476,12 +2508,14 @@ fn csharp_time_only(raw: &str, code: &str) -> Option<String> {
                         // A format built by concatenation is not one format: `"HH:mm" + " yyyyMMdd"`
                         // reads a date too, and the first literal alone would call it time-only
                         // (review of #1560).
+                        // The literal is C# source: `"\u0079"` is the format `y`, so its escapes are
+                        // read first, and one this cannot read leaves the format unknown.
                         Some((format, after_format))
                             if after_format
                                 .trim_start_matches(char::is_whitespace)
                                 .starts_with([',', ')']) =>
                         {
-                            is_time_only_format(format)
+                            csharp_unescape(format).is_some_and(|f| is_time_only_format(&f))
                         }
                         Some(_) => false,
                         None => is_time_only(value),
@@ -2496,6 +2530,101 @@ fn csharp_time_only(raw: &str, code: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The text of a regular C# string literal's body: `\u0079` is `y`, `\\` is `\`, and two `\u`
+/// escapes may make one character between them (a surrogate pair). `None` for an escape it cannot
+/// read.
+fn csharp_unescape(body: &str) -> Option<String> {
+    let mut units: Vec<u16> = Vec::with_capacity(body.len());
+    let mut chars = body.chars();
+    let hex = |chars: &mut std::str::Chars, min: usize, max: usize| {
+        let digits: String = chars
+            .clone()
+            .take(max)
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        if digits.len() < min {
+            return None;
+        }
+        for _ in 0..digits.len() {
+            chars.next();
+        }
+        u32::from_str_radix(&digits, 16).ok()
+    };
+    let push = |units: &mut Vec<u16>, c: char| {
+        let mut buf = [0; 2];
+        units.extend_from_slice(c.encode_utf16(&mut buf));
+    };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            push(&mut units, c);
+            continue;
+        }
+        match chars.next()? {
+            // A UTF-16 code unit, which may be half of a pair.
+            'u' => units.push(u16::try_from(hex(&mut chars, 4, 4)?).ok()?),
+            'x' => units.push(u16::try_from(hex(&mut chars, 1, 4)?).ok()?),
+            'U' => push(&mut units, char::from_u32(hex(&mut chars, 8, 8)?)?),
+            c => push(
+                &mut units,
+                match c {
+                    '\'' => '\'',
+                    '"' => '"',
+                    '\\' => '\\',
+                    '0' => '\0',
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'e' => '\u{1b}',
+                    'f' => '\u{c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'v' => '\u{b}',
+                    _ => return None,
+                },
+            ),
+        }
+    }
+    String::from_utf16(&units).ok()
+}
+
+/// The text of a double-quoted PowerShell string's body: `` `u{79} `` is `y`, `` `t `` a tab, and
+/// a backtick before any other character is that character. `None` for an escape it cannot read.
+/// A `$` that no backtick escapes may expand a variable, which no scan can read (`None`); an
+/// escaped one (`` `$ ``) is the character.
+fn powershell_unescape(body: &str) -> Option<String> {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            return None;
+        }
+        if c != '`' {
+            out.push(c);
+            continue;
+        }
+        out.push(match chars.next()? {
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let digits: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
+            }
+            '0' => '\0',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            'e' => '\u{1b}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\u{b}',
+            c => c,
+        });
+    }
+    Some(out)
 }
 
 /// The string literal that starts `rest` (a tail of `code`), read from `raw` at the same place,
@@ -2536,18 +2665,53 @@ fn is_time_only(text: &str) -> bool {
     b.contains(&b':') || meridiem
 }
 
-/// Whether a .NET date format reads a time and no date: `HH:mm`, `HHmm`, `h:mm tt`, or the
-/// standard `t` and `T`. A day, month or year field (`d`, `M`, `y`) or any other standard
-/// format gives a date.
+/// Whether a .NET date format reads no date, so the parse fills in today's: `HH:mm`, `HHmm`,
+/// `h:mm tt`, `t `, or the standard `t` and `T`. A day, month, year or era field (`d`, `M`, `y`,
+/// `g`) or any other standard format gives a date.
 fn is_time_only_format(format: &str) -> bool {
-    let f = format.trim();
-    if f.chars().count() == 1 {
-        return matches!(f, "t" | "T");
+    // .NET reads a format of one character as a standard specifier, whatever the character:
+    // `t` and `T` are times, the others give a date or throw `FormatException` (a bare `H`). The
+    // length is that of the format as written, so `"H "` and `"%H"` are custom formats of one time
+    // field, read by the rule below; trimming first made `"m "` the standard `m`. .NET counts
+    // UTF-16 units, so one character outside the BMP is two: a custom format with no date field.
+    if format.encode_utf16().count() == 1 {
+        return matches!(format, "t" | "T");
     }
-    let fields: String = f.chars().filter(char::is_ascii_alphabetic).collect();
-    // Any time field counts, not only the hour: `mm:ss` and `ss.fff` read a time and no date
-    // (issue #1456). `d`, `M`, `y` and `g` still make it a date.
-    !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h', 'm', 's', 'f'])
+    // An empty format throws `FormatException`.
+    if format.is_empty() {
+        return false;
+    }
+    // .NET fills in today's date for any custom format without a date field, whatever else it
+    // reads: `mm:ss`, `ss.fff`, `FFF` and `t ` alike (issue #1456). Quoted text and an escaped
+    // character are literals, not fields (`'d'H` reads the hour only).
+    let mut fields = String::new();
+    let mut quote = None;
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            // A backslash escapes the next character inside quotes too (`'\''`).
+            (Some(_), '\\') => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            // `%` makes the next character a format of its own; `%%` and a `%` at the end throw.
+            (None, '%') if matches!(chars.clone().next(), None | Some('%')) => return false,
+            // A backslash with nothing after it throws.
+            (None, '\\') => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            (None, c) if c.is_ascii_alphabetic() => fields.push(c),
+            _ => {}
+        }
+    }
+    // A quote that never closes throws (`"'y"`).
+    quote.is_none() && !fields.contains(['d', 'M', 'y', 'g'])
 }
 
 /// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
@@ -3226,6 +3390,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn powershell_doubled_quotes_do_not_swallow_following_code() {
+        assert!(reason(Lang::Powershell, &[], "$q = ''''\nGet-Date").is_some());
+        assert!(reason(Lang::Powershell, &[], "$q = \"\"\"\"\nGet-Date").is_some());
+        assert_eq!(reason(Lang::Powershell, &[], "$s = 'it''s Get-Date'"), None);
+    }
+
+    #[test]
+    fn escaped_double_brace_in_formatted_string_stays_blanked() {
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return f\"{{os.environ['HOME']}}\""
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Csharp,
+                &[],
+                "string F() => $\"{{Environment.GetEnvironmentVariable(\\\"HOME\\\")}}\";"
+            ),
+            None
+        );
+        assert!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return f\"{{{os.environ['HOME']}}}\""
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn code_inside_an_interpolation_stays_visible_and_the_text_around_it_does_not() {
         // The environment read is in the interpolation, not in the literal text: it must be seen.
         for (lang, code) in [
@@ -3249,6 +3448,10 @@ mod tests {
             (
                 Lang::Php,
                 "function home($x) { return \"{$_SERVER['HOME']}/$x\"; }",
+            ),
+            (
+                Lang::Php,
+                "function home2($x) { return \"${a[getenv('HOME')]}/$x\"; }",
             ),
             (
                 Lang::Swift,
@@ -4839,6 +5042,7 @@ mod tests {
             "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
             "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
             "long now_c11(void) {\n    struct timespec ts;\n    timespec_get(&ts, TIME_UTC);\n    return ts.tv_sec;\n}\n",
+            "uint64_t now_raw(void) {\n    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);\n}\n",
         ] {
             assert!(reason(Lang::C, &[], code).is_some(), "{code}");
             let facts = crate::lang::scan(Lang::C, "clock.c", code);
@@ -6090,6 +6294,21 @@ function f(): string {
             "function F { [datetime]::Parse('12 am') }\n",
             "function F { [datetime]::ParseExact('05:30', 'mm:ss', $null) }\n",
             "function F { [datetime]::ParseExact('05.250', 'ss.fff', $null) }\n",
+            // A custom format of one time field: `%H`, or a letter with a space after it. A
+            // one-character format is always standard, so it needs one of these.
+            "function F { [datetime]::ParseExact('9', '%H', $null) }\n",
+            "function F { [datetime]::ParseExact('9', '%h', $null) }\n",
+            "function F { [datetime]::ParseExact('9 ', 'H ', $null) }\n",
+            "function F { [datetime]::ParseExact('5 ', 'm ', $null) }\n",
+            // Any custom format without a date field takes today's date: the meridiem, `F`,
+            // and a date letter in quotes.
+            "function F { [datetime]::ParseExact('A ', 't ', $null) }\n",
+            "function F { [datetime]::ParseExact('500', 'FFF', $null) }\n",
+            "function F { [datetime]::ParseExact('d9', \"'d'H\", $null) }\n",
+            // A backtick continues the line before or after an argument.
+            "function F { [datetime]::ParseExact('09:00', 'HH:mm' `\n, $null) }\n",
+            "function F { [datetime]::ParseExact('9' `\n, 'H ', $null) }\n",
+            "function F { [datetime]::ParseExact('9', `\n 'H ', $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
@@ -6109,6 +6328,21 @@ function f(): string {
             "function F { # [datetime]::Parse('09:00')\n}\n",
             "function F { [datetime]::ParseExact('20240229 09:00', 'yyyyMMdd HH:mm', $null) }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', $null, [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
+            "function F { [datetime]::ParseExact('2024-02-29', 'd', $null) }\n",
+            "function F { [datetime]::ParseExact('2024-02-29 09:00:00', 's', $null) }\n",
+            // A bare `H` or `h` is read as a standard specifier and throws `FormatException`.
+            "function F { [datetime]::ParseExact('9', 'H', $null) }\n",
+            "function F { [datetime]::ParseExact('9', 'h', $null) }\n",
+            // An escaped quote inside quoted text does not end it: `yyyyMMdd` is a date.
+            "function F { [datetime]::ParseExact(\"'20240229\", \"'\\''yyyyMMdd\", $null) }\n",
+            // An empty format throws `FormatException`.
+            "function F { [datetime]::ParseExact('9', '', $null) }\n",
+            // PowerShell reads `` `u{79} `` as `y` in a double-quoted string.
+            "function F { [datetime]::ParseExact('2024', \"`u{79}`u{79}`u{79}`u{79}\", $null) }\n",
+            // `%%` throws `FormatException`.
+            "function F { [datetime]::ParseExact('%', '%%', $null) }\n",
+            // The format is more than its first literal.
+            "function F { [datetime]::ParseExact('9 20240229', 'H ' + 'yyyyMMdd', $null) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
             "function F { [datetime]::Parse('Sat, 18 Aug 2018 07:22:16 GMT') }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', (Get-Culture), [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
@@ -6188,6 +6422,48 @@ function f(): string {
         assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![3]));
     }
 
+    /// Formats .NET refuses (a trailing backslash, a quote that never closes) read no clock, and
+    /// ones it takes (`` `$ `` in a PowerShell string, one character of two UTF-16 units) do.
+    #[test]
+    fn dotnet_formats_that_throw_or_parse_are_told_apart() {
+        use crate::risks::Risk;
+        assert!(!is_time_only_format("\\M\\"));
+        assert!(!is_time_only_format("'\\"));
+        assert!(!is_time_only_format("'y"));
+        assert!(!is_time_only_format("H\"m"));
+        assert!(is_time_only_format("'y'"));
+        assert!(is_time_only_format("\\MH"));
+        // One scalar of two UTF-16 units is a custom format with no date field.
+        assert!(is_time_only_format("\u{1F600}"));
+        assert!(!is_time_only_format("d"));
+        assert_eq!(powershell_unescape("HH`$").as_deref(), Some("HH$"));
+        assert_eq!(powershell_unescape("HH$x"), None);
+        // `` `$ `` is a literal dollar sign: the format is `HH$`, with no date field.
+        let code = "function F { [datetime]::ParseExact('09$', \"HH`$\", $null) }\n";
+        let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "{code}"
+        );
+        for code in [
+            // A backslash with nothing after it, and a quote that never closes, throw.
+            "function F { [datetime]::ParseExact('M', '\\M\\', $null) }\n",
+            "function F { [datetime]::ParseExact('y', \"'y\", $null) }\n",
+            // A `$` that expands a variable cannot be read.
+            "function F { [datetime]::ParseExact('09', \"HH$x\", $null) }\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+            assert!(!facts.risks.contains_key(&Risk::ClockAndRandom), "{code}");
+        }
+        let facts = crate::lang::scan(
+            Lang::Csharp,
+            "Stamp.cs",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"x\", \"\\uD83D\\uDE00\", null); } }",
+        );
+        assert_eq!(facts.risks.get(&Risk::ClockAndRandom), Some(&vec![1]));
+    }
+
     /// `DateTime.Parse("09:00")` fills in today's date from the clock, as
     /// `[datetime]::Parse('09:00')` does in PowerShell (#1404).
     #[test]
@@ -6198,6 +6474,15 @@ function f(): string {
             "class S { static DateTime F() { return DateTime.Parse(\"17:30:15\"); } }",
             "class S { static DateTimeOffset F() { return DateTimeOffset.Parse(\"09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"0900\", \"HHmm\", null); } }",
+            // A custom format of one time field needs `%` or a space: one character is standard.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%H\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"%h\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"5 \", \"s \", null); } }",
+            // An escape C# reads into a time field, and a surrogate pair written as two escapes.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9 \", \"\\u0048 \", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"\\uD83D\\uDE00 09\", \"\\uD83D\\uDE00 HH\", null); } }",
+            // A literal `%` escaped with a backslash takes today's date.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"%\", \"\\\\%\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture); } }",
             // A local whose name merely starts with the style is not the style, so the call still
             // reads today's date (review of #1560).
@@ -6227,6 +6512,14 @@ function f(): string {
         // A string with a date, a format with a date field or `NoCurrentDateDefault` computes.
         for code in [
             "class S { static DateTime F() { return DateTime.Parse(\"2024-02-29 09:00\"); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"2024-02-29\", \"d\", null); } }",
+            // A bare `H` or `h` throws `FormatException`; it reads no clock.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"H\", null); } }",
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"h\", null); } }",
+            // C# reads `\u0079` as `y` before .NET reads the format.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"2024\", \"\\u0079\\u0079\\u0079\\u0079\", null); } }",
+            // An empty format throws.
+            "class S { static DateTime F() { return DateTime.ParseExact(\"9\", \"\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"20240229 09:00\"); } }",
             "class S { static DateTime F() { return DateTime.ParseExact(\"20240229 09:00\", \"yyyyMMdd HH:mm\", null); } }",
             "class S { static DateTime F() { return DateTime.Parse(\"09:00\", CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault); } }",

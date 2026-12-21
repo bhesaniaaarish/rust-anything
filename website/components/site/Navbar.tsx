@@ -13,14 +13,12 @@ function RustifyLink({ current }: { current: boolean }) {
   return (
     <a
       href="/docs/guides/rustify"
-      className="flex shrink-0 items-center gap-2 rounded-md px-2 py-1 text-fg hover:bg-bg-soft"
+      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg/80 hover:bg-bg-soft hover:text-fg aria-[current=page]:text-rust"
+      title="Rustify desktop app"
       aria-current={current ? 'page' : undefined}
     >
-      <img src="/brand/rustify.svg" width={32} height={32} alt="" />
-      <span className="flex flex-col leading-tight">
-        <strong className="text-sm font-semibold leading-tight">Rustify</strong>
-        <span className="whitespace-nowrap text-xs text-muted">Desktop app</span>
-      </span>
+      <img src="/brand/rustify.svg" width={20} height={20} alt="" />
+      Rustify
     </a>
   )
 }
@@ -164,7 +162,7 @@ export default function Navbar({
   const path = stripLocale(currentPath)
   const active = (match: string) =>
     match === '/docs/'
-      ? path.startsWith(match) && !LINKS.slice(1).some((l) => path.startsWith(l.match))
+      ? path !== '/docs/guides/rustify' && path.startsWith(match) && !LINKS.slice(1).some((l) => path.startsWith(l.match))
       : path.startsWith(match)
 
   return (
@@ -174,28 +172,28 @@ export default function Navbar({
       </a>
       <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
         <nav className="me-3 hidden items-center gap-1 border-line pe-3 lg:flex lg:border-e" aria-label={ui.menu}>
-          <a
-            href="/pro"
-            className="me-2 whitespace-nowrap rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold leading-tight text-rust hover:bg-rust/10"
-            aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
-          >
-            Pro
-          </a>
-          <RustifyLink current={path === '/docs/guides/rustify'} />
           {LINKS.map((l) => (
             <a
               key={l.href}
               href={l.href}
-              className={`whitespace-nowrap rounded-md px-3 py-1.5 text-sm ${active(l.match) ? 'font-semibold text-fg' : 'text-muted hover:text-fg'}`}
+              className={`inline-flex h-9 items-center whitespace-nowrap rounded-md px-2 text-sm font-medium xl:px-3 ${active(l.match) ? 'font-semibold text-fg' : 'text-fg/80 hover:bg-bg-soft hover:text-fg'}`}
               aria-current={active(l.match) ? 'page' : undefined}
             >
               {l.title}
             </a>
           ))}
+          <RustifyLink current={path === '/docs/guides/rustify'} />
+          <a
+            href="/pro"
+            className="ms-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-3 text-sm font-semibold text-[#94370d] dark:text-rust hover:underline"
+            aria-current={path === '/pro' ? 'page' : undefined}
+          >
+            Pro
+          </a>
         </nav>
         <a
           href="/pro"
-          className="me-1 whitespace-nowrap rounded-md border-2 border-rust px-1.5 py-0.5 text-[13px] font-semibold leading-tight text-rust hover:bg-rust/10 lg:hidden"
+          className="me-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-2 text-sm font-semibold text-[#94370d] dark:text-rust lg:hidden"
           aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
         >
           Pro

@@ -11,11 +11,13 @@ It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Co
 
 In testing terms this is differential testing against a golden master: the legacy program's recorded behavior is the expected output, and a behavior-preserving rewrite is one that matches it.
 
+[Try a failing checkout example](/docs/introduction/quick-start#reproduce-the-checkout-example) or inspect the [open-source replay script](https://github.com/erkamyaman/rust-anything/blob/main/scripts/replay-proof.py) for an HTTP service.
+
 ## Desktop app
 
 [![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](/docs/guides/rustify)
 
-[Open the Rustify guide](/docs/guides/rustify) to port a function, CLI or HTTP server, or check whether Rust is worth it, with Rustify 0.3.0. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
+[Open the Rustify guide](/docs/guides/rustify) to port a function, CLI or HTTP server, or check whether Rust is worth it, with Rustify 0.4.0. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
 
 ## What it does, and what it doesn't
 

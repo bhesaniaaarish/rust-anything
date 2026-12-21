@@ -96,43 +96,59 @@ pub fn package_dependencies(manifest: &str) -> Vec<String> {
 
 fn package_name(call: &str) -> Option<String> {
     let quoted = |key: &str| -> Option<String> {
-        let at = call.find(key)? + key.len();
-        let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
-        let hashes = after.len() - after.trim_start_matches('#').len();
-        let body = after[hashes..].strip_prefix('"')?;
-        let end = format!("\"{}", &after[..hashes]);
-        let (value, tail) = body.split_once(&end)?;
-        if tail.starts_with('#') {
-            return None;
-        }
-        let marker = format!("\\{}", &after[..hashes]);
-        let mut rest = value;
-        let mut decoded = String::new();
-        while let Some((prefix, tail)) = rest.split_once(&marker) {
-            decoded.push_str(prefix);
-            if let Some(hex) = tail.strip_prefix("u{") {
-                let (digits, suffix) = hex.split_once('}')?;
-                decoded.push(char::from_u32(u32::from_str_radix(digits, 16).ok()?)?);
-                rest = suffix;
-            } else {
-                decoded.push(match tail.as_bytes().first()? {
-                    b'\\' => '\\',
-                    b't' => '\t',
-                    b'n' => '\n',
-                    b'r' => '\r',
-                    _ => return None,
-                });
-                rest = &tail[1..];
+        for (idx, _) in call.match_indices(key) {
+            if call[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
             }
+            let Some(after) = call[idx + key.len()..].trim_start().strip_prefix(':') else {
+                continue;
+            };
+            let after = after.trim_start();
+            let hashes = after.len() - after.trim_start_matches('#').len();
+            let Some(body) = after[hashes..].strip_prefix('"') else {
+                continue;
+            };
+            let end = format!("\"{}", &after[..hashes]);
+            let Some((value, tail)) = body.split_once(&end) else {
+                continue;
+            };
+            if tail.starts_with('#') {
+                return None;
+            }
+            let marker = format!("\\{}", &after[..hashes]);
+            let mut rest = value;
+            let mut decoded = String::new();
+            while let Some((prefix, tail)) = rest.split_once(&marker) {
+                decoded.push_str(prefix);
+                if let Some(hex) = tail.strip_prefix("u{") {
+                    let (digits, suffix) = hex.split_once('}')?;
+                    decoded.push(char::from_u32(u32::from_str_radix(digits, 16).ok()?)?);
+                    rest = suffix;
+                } else {
+                    decoded.push(match tail.as_bytes().first()? {
+                        b'\\' => '\\',
+                        b't' => '\t',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        _ => return None,
+                    });
+                    rest = &tail[1..];
+                }
+            }
+            decoded.push_str(rest);
+            return Some(decoded);
         }
-        decoded.push_str(rest);
-        Some(decoded)
+        None
     };
     quoted("name")
         .or_else(|| {
             let url = quoted("url")?;
             let last = url.trim_end_matches('/').rsplit('/').next()?;
-            Some(last.trim_end_matches(".git").to_string())
+            Some(last.strip_suffix(".git").unwrap_or(last).to_string())
         })
         .or_else(|| {
             let path = quoted("path")?;
@@ -2195,6 +2211,32 @@ let package = Package(
         assert_eq!(
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "LinkedList"]
+        );
+    }
+
+    #[test]
+    fn package_dependencies_strip_only_one_git_suffix() {
+        let manifest = r#"let package = Package(
+    dependencies: [
+        .package(url: "https://example.com/org/foo.git.git", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(package_dependencies(manifest), ["foo.git"]);
+    }
+
+    #[test]
+    fn package_dependencies_ignore_label_substrings() {
+        let manifest = r#"let package = Package(
+    name: "App",
+    dependencies: [
+        .package(path: "../my-name", name: "ActualName"),
+        .package(url: "https://example.com/name.git", name: "UrlNamed", from: "1.0.0"),
+        .package(filename: "other", name: "BoundaryNamed"),
+    ]
+)"#;
+        assert_eq!(
+            package_dependencies(manifest),
+            ["ActualName", "UrlNamed", "BoundaryNamed"]
         );
     }
 }

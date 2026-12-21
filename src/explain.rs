@@ -429,7 +429,8 @@ fn brief(crate_dir: &Path) -> Result<String> {
 
     out.push('\n');
     out.push_str(&recording(crate_dir, &m));
-    let todo = port.matches("todo!(").count() + port.matches("unimplemented!(").count();
+    let code = code_only(&port);
+    let todo = code.matches("todo!(").count() + code.matches("unimplemented!(").count();
     if port.is_empty() {
         out.push_str("port: no src/port.rs\n");
     } else {
@@ -840,6 +841,27 @@ mod tests {
         }
         let err = result.expect_err("an unreadable src/port.rs was reported as no src/port.rs");
         assert!(format!("{err:#}").contains("src/port.rs"), "{err:#}");
+    }
+
+    #[test]
+    fn brief_counts_todos_in_code_not_in_comments_or_strings() {
+        let (dir, crate_dir) = bridged("todo-text");
+        let port_path = crate_dir.join("src/port.rs");
+        std::fs::write(
+            &port_path,
+            "pub fn shout_loud(s: String, times: Option<f64>) -> Result<String, String> {\n    Ok(s)\n}\n\n// todo!() in a comment is not work left\n/* unimplemented!() */\nconst NOTE: &str = \"todo!() unimplemented!()\";\n\npub fn first() { todo!() }\npub fn second() { unimplemented!() }\n",
+        )
+        .unwrap();
+        let text = brief(&crate_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("port: src/port.rs"))
+            .unwrap();
+        assert!(
+            line.contains("2 todo!() or unimplemented!() left"),
+            "{line}"
+        );
     }
 
     #[test]

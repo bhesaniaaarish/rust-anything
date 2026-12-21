@@ -5,6 +5,10 @@ description: Migrate an existing codebase to Rust one module at a time. Record t
 
 # Quick start
 
+[Try three sample orders in your browser](/#shipping-replay) or [run the same example locally](#reproduce-the-checkout-example). You’ll see why a Rust port can pass every recorded test and still charge a customer $5 too much.
+
+**Getting started?** [Install the CLI](#or-install-it-yourself). The local example also needs Node.js 22.6 or later and a Rust toolchain with Cargo, rustfmt and Clippy. You can skip agent setup for this exercise.
+
 ## What tools help migrate an existing codebase to Rust step by step?
 
 [Rust Anything](https://github.com/erkamyaman/rust-anything) is a free CLI for moving one function or module at a time. Start by recording how the original handles a business rule. Then run the same inputs through Rust and compare the results. You can do this with or without a coding agent.
@@ -105,6 +109,13 @@ rust-anything record rust/shop-rs --count 0 --inputs inputs.jsonl
 rust-anything diff rust/shop-rs
 ```
 
+Here is the relevant output from a local run with Rust Anything 6.1.0 and Node.js 24.15.0.
+
+```text
+2/3 cases match
+- shipping(50): expected {"ok":0}, got {"ok":5}
+```
+
 ### Fix the comparison and check for a regression
 
 Save the faulty version outside the crate, then change `>` to `>=`. Leave the three recorded inputs unchanged.
@@ -119,7 +130,17 @@ rust-anything mutate rust/shop-rs --variant wrong.rs
 rust-anything confidence rust/shop-rs
 ```
 
-The mutation check tries the faulty version in a temporary copy. The $50 order should catch it. For a larger project, see [the full migration workflow](/docs/concepts/the-loop).
+In the same run, all three cases matched after the fix. The mutation check tried the faulty version in a temporary copy and the $50 order caught it.
+
+**Try this review prompt on your next rule.**
+
+```text
+Inspect this rule and the recorded examples without editing files.
+List each threshold, the smallest supported increment and the expected
+result just below, exactly at and just above the threshold. Identify
+which examples are missing. Mark any unclear business rule for review.
+```
+ For a larger project, see [the full migration workflow](/docs/concepts/the-loop).
 
 ::: tip When something is missing
 If a step fails because a runtime, the agent setup or the MCP server is missing or out of date, run [`rust-anything doctor`](/docs/introduction/doctor).

@@ -21,9 +21,9 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::par_map;
+use crate::analyze::{Scope, par_map};
 use crate::lang::Lang;
-use crate::ts::discover::{FileKind, Workspace};
+use crate::ts::discover::{FileKind, SourceFile, Workspace};
 use crate::walk::Canonical;
 
 mod closure;
@@ -260,6 +260,10 @@ pub struct Ledger {
     /// so a ledger read back from JSON has it `false`.
     #[serde(skip)]
     no_source: bool,
+    /// What `analyze` planned and left out, in its words, when it left something out. Not
+    /// serialized.
+    #[serde(skip)]
+    scope_line: Option<String>,
 }
 
 impl Ledger {
@@ -361,20 +365,34 @@ pub type Detector<'a> = &'a (dyn Fn(&str, &str) -> Surface + Sync);
 
 /// The obligation registry of the repository `root`. `lang` forces the language; otherwise
 /// `rust/obligations-source.toml` does, or it is detected.
+/// It covers the code `analyze` plans with the `package`, `include` and `exclude` of that file,
+/// the published code when it names none.
 pub fn ledger(root: &Path, lang: Option<Lang>) -> Result<Ledger> {
-    build(root, lang, None)
+    build(root, lang, None, None)
+}
+
+/// Like `ledger`, over the code `analyze` plans with `scope` instead of the one
+/// `rust/obligations-source.toml` gives.
+pub fn ledger_in(root: &Path, lang: Option<Lang>, scope: &Scope) -> Result<Ledger> {
+    build(root, lang, None, Some(scope))
 }
 
 /// Like `ledger`, with a surface detector supplied (for tests): it reads every source file,
 /// whatever the language.
 pub fn ledger_with(root: &Path, lang: Option<Lang>, detector: Detector) -> Result<Ledger> {
-    build(root, lang, Some(detector))
+    build(root, lang, Some(detector), None)
 }
 
-fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<Ledger> {
+fn build(
+    root: &Path,
+    lang: Option<Lang>,
+    injected: Option<Detector>,
+    scope: Option<&Scope>,
+) -> Result<Ledger> {
     let root = crate::walk::resolve_root(root)?;
     let declared_source = source::read(&root)?;
     let lang = lang.or(declared_source.lang);
+    let scope = scope.cloned().unwrap_or_else(|| declared_source.scope());
     // `analyze` recurses into the files: on the calling thread, a file with a chain of tens of
     // thousands of links overflows the stack. So the analysis runs on a thread whose stack
     // follows the biggest file of the repository; nothing is written before the end.
@@ -389,7 +407,8 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
             Some(_) => root.clone(),
             None => crate::rules::repo_of(&root),
         };
-        let (report, workspace) = crate::analyze::analyze_workspace(&analyzed_root, lang)?;
+        let (report, workspace) =
+            crate::analyze::analyze_scoped_workspace(&analyzed_root, lang, &scope)?;
         if analyzed_root != root {
             let app = crate::whole_app::whole_app(&root, &report);
             return Ok::<_, anyhow::Error>((report, app, None));
@@ -399,6 +418,7 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
     })?;
     let lang = report.language;
     let no_source = report.no_source_warning().is_some();
+    let scope_line = crate::report::scope_line(&report);
     let units: HashMap<&str, &str> = report
         .units
         .iter()
@@ -407,7 +427,7 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
 
     crate::profile::use_project_types(&root, lang);
     let workspace = match analyzed {
-        Some(workspace) => workspace,
+        Some(workspace) => planned(workspace, &units, report.scope.is_some()),
         None => discover(&root, lang)?,
     };
     let mut sources: Vec<String> = workspace
@@ -593,7 +613,55 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
     };
     let mut ledger = assemble(inventory, &context);
     ledger.no_source = no_source;
+    ledger.scope_line = scope_line;
     Ok(ledger)
+}
+
+/// The part of `workspace` that `analyze` planned: the inventory the closure starts from. A plan
+/// that was `scoped` holds its files in `units`; a package none of whose files it holds is left
+/// out with them, so its manifest names no entry point. A left-out file that a file read imports
+/// is still read, as the closure reads what discovery skips.
+fn planned(workspace: Workspace, units: &HashMap<&str, &str>, scoped: bool) -> Workspace {
+    let in_plan = |f: &SourceFile| f.kind == FileKind::Test || units.contains_key(f.path.as_str());
+    if !scoped || workspace.files.iter().all(in_plan) {
+        return workspace;
+    }
+    let Workspace { packages, files } = workspace;
+    let kept: Vec<bool> = (0..packages.len())
+        .map(|p| {
+            let mut own = files
+                .iter()
+                .filter(|f| f.package == p && f.kind != FileKind::Test)
+                .peekable();
+            own.peek().is_none() || own.any(&in_plan)
+        })
+        .collect();
+    let mut index = vec![None; packages.len()];
+    let mut next = 0;
+    for (p, keep) in kept.iter().enumerate() {
+        if *keep {
+            index[p] = Some(next);
+            next += 1;
+        }
+    }
+    let mut scoped_files = Vec::with_capacity(files.len());
+    for mut file in files {
+        if let Some(p) = index[file.package]
+            && in_plan(&file)
+        {
+            file.package = p;
+            scoped_files.push(file);
+        }
+    }
+    let packages = packages
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(p, keep)| keep.then_some(p))
+        .collect();
+    Workspace {
+        packages,
+        files: scoped_files,
+    }
 }
 
 /// The name of the reader that walked the files for the surface families.
@@ -1378,6 +1446,7 @@ fn assemble(inventory: Inventory, context: &App) -> Ledger {
         unresolved,
         class_aliases: inventory.class_aliases,
         no_source: false,
+        scope_line: None,
     }
 }
 
@@ -1756,6 +1825,9 @@ fn render(out: &mut String, ledger: &Ledger) -> std::fmt::Result {
         ledger.language.name(),
         ledger.shape
     )?;
+    if let Some(line) = &ledger.scope_line {
+        writeln!(out, "{line}\n")?;
+    }
     for f in &ledger.families {
         let detectors = if f.detectors.is_empty() {
             "none".to_string()

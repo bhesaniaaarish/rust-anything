@@ -8,6 +8,8 @@
 //! entry = ["reference/src/src"]
 //! commands = ["status", "commit"]
 //! flags = ["--verbose", "commit --message"]
+//! package = ["tool"]
+//! exclude = ["scripts/"]
 //! ```
 //!
 //! - `lang` forces the language, for `obligations`, `obligations --check` and `app lift` alike.
@@ -17,6 +19,9 @@
 //! - `commands` and `flags` list what the detectors cannot see (a dispatch table, `getattr`): a
 //!   flag is written alone (global) or after its command. They are obligations like the
 //!   detected ones; the family still needs a person's attestation.
+//! - `package`, `include` and `exclude` scope the ledger as `analyze --package`, `--include` and
+//!   `--exclude` scope the plan. Without them the ledger covers what `analyze` plans by default:
+//!   the published code.
 //!
 //! The file is read strictly, and every fault is reported at once: a wrong entry would make the
 //! registry read nothing and call it empty.
@@ -32,7 +37,9 @@ use crate::lang::Lang;
 /// Where the file lives, from the root of the repository.
 pub const SOURCE_FILE: &str = "rust/obligations-source.toml";
 
-const KEYS: [&str; 4] = ["lang", "entry", "commands", "flags"];
+const KEYS: [&str; 7] = [
+    "lang", "entry", "commands", "flags", "package", "include", "exclude",
+];
 
 /// What `rust/obligations-source.toml` says. A missing file says nothing.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -42,6 +49,21 @@ pub struct Source {
     pub commands: Vec<String>,
     /// `(command, flag)`; `None` for a global flag.
     pub flags: Vec<(Option<String>, String)>,
+    pub packages: Vec<String>,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl Source {
+    /// The code the ledger covers: what `analyze` plans with these options.
+    pub fn scope(&self) -> crate::analyze::Scope {
+        crate::analyze::Scope::for_plan(
+            self.packages.clone(),
+            self.include.clone(),
+            self.exclude.clone(),
+            false,
+        )
+    }
 }
 
 /// Reads `rust/obligations-source.toml` of `root`.
@@ -120,6 +142,9 @@ fn parse(root: &Path, text: &str) -> Result<Source> {
             )),
         }
     }
+    source.packages = strings(&doc, "package", &mut faults);
+    source.include = strings(&doc, "include", &mut faults);
+    source.exclude = strings(&doc, "exclude", &mut faults);
     if faults.is_empty() {
         return Ok(source);
     }

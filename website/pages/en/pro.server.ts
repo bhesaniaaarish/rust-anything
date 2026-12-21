@@ -4,11 +4,11 @@ import { defineHead } from 'void'
 import { LAUNCH } from '../../lib/pro'
 
 export const head = defineHead(() => ({
-  title: 'Pro: pricing, Rust speedup and token costs',
+  title: 'Rust Anything Pro pricing and migration estimates',
   meta: [
     {
       name: 'description',
-      content: `Know the likely speedup and token cost before you port to Rust. ${proSkills.length} migration skills, ${securityChecks.length} security checks and crate lookups. From $${LAUNCH.monthly}/month.`,
+      content: `Subscribe to Rust Anything Pro for speedup and token estimates, ${proSkills.length} migration skills and ${securityChecks.length} security checks. Launch offer from $${LAUNCH.monthly}/month.`,
     },
   ],
 }))

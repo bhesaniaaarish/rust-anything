@@ -23,6 +23,7 @@ use oxc_syntax::{
 use serde::Serialize;
 
 use crate::risks::{Risk, regex_classes_differ, regex_folds_differently, regex_needs_fancy};
+use crate::ts::require_path::{Consts, RequireArg};
 
 /// A runtime a file depends on directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -53,6 +54,8 @@ pub struct FileFacts {
     /// Parameters of exported functions that reach a decoder.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decoded: Vec<Decoded>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unfollowed_requires: Vec<u32>,
 }
 
 /// A parameter of an exported function passed, directly or through one local, to `JSON.parse`,
@@ -260,6 +263,11 @@ fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -
         os_param: false,
         test_credit,
         module_state,
+        consts: if source.contains("require") {
+            Consts::of(program)
+        } else {
+            Consts::default()
+        },
         line_starts: std::iter::once(0)
             .chain(
                 source
@@ -288,6 +296,7 @@ struct Collector {
     os_param: bool,
     test_credit: bool,
     module_state: BTreeSet<String>,
+    consts: Consts,
     line_starts: Vec<u32>,
     facts: FileFacts,
 }
@@ -768,9 +777,13 @@ impl<'a> Visit<'a> for Collector {
                 "Date" => self.add(Risk::ClockAndRandom, it.span),
                 "parseInt" | "parseFloat" => self.add(Risk::NumberSemantics, it.span),
                 "atob" | "btoa" => self.add(Risk::WebApis, it.span),
-                "require" => match string_arg(it.arguments.first()) {
-                    Some(specifier) => self.import(specifier, false, true),
-                    None => self.add(Risk::DynamicCode, it.span),
+                "require" => match self.consts.require_arg(it.arguments.first()) {
+                    RequireArg::Followed(specifier) => self.import(specifier, false, true),
+                    RequireArg::Fixed => {
+                        let line = self.line(it.span);
+                        self.facts.unfollowed_requires.push(line);
+                    }
+                    RequireArg::Runtime => self.add(Risk::DynamicCode, it.span),
                 },
                 "RegExp" => {
                     self.regexp_constructor(it.arguments.first(), it.arguments.get(1), it.span)

@@ -981,6 +981,10 @@ mod tests {
             params("/asset_{*rest}", "/asset_x/y"),
             [pair("rest", "x/y")]
         );
+        assert_eq!(
+            params("/files/{*rest}.json", "/files/a/b.json"),
+            [pair("rest", "a/b")]
+        );
     }
 
     #[test]

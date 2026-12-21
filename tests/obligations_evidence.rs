@@ -1325,6 +1325,11 @@ fn a_command_and_a_flag_declared_in_two_files_are_not_told_apart() {
     let root = repo("ts-cli", "cli-twins");
     let text = std::fs::read_to_string(root.join("src/cli.ts")).unwrap();
     put(&root, "src/other.ts", &text);
+    put(
+        &root,
+        "rust/obligations-source.toml",
+        "include = [\"src/**\"]\n",
+    );
     cli_case(&root, "serve", &["serve", "--port", "9"], &[], None);
     let (ledger, ev) = read(&root);
     let count = |family: Family, name: &str| {
@@ -2999,6 +3004,11 @@ fn an_option_of_a_command_that_exists_twice_is_not_declared_for_the_other_one() 
     let root = repo("ts-cli", "cli-twins-scope");
     let text = std::fs::read_to_string(root.join("src/cli.ts")).unwrap();
     put(&root, "src/other.ts", &text);
+    put(
+        &root,
+        "rust/obligations-source.toml",
+        "include = [\"src/**\"]\n",
+    );
     // `--port` is an option of `serve`, not of `build`, in both files.
     cli_case(
         &root,

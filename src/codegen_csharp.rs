@@ -8,7 +8,7 @@ use crate::bridge::Manifest;
 use crate::ts::exports::ExportedFn;
 
 pub fn wrapper_path(m: &Manifest) -> String {
-    format!("cs/{}.cs", native_class(m).trim_end_matches("Native"))
+    format!("cs/{}.cs", crate::codegen_ruby::camel(&m.lib_name()))
 }
 
 pub fn native_class(m: &Manifest) -> String {
@@ -1643,5 +1643,31 @@ mod tests {
             cs.contains("public static int @class(string @event = \"x\")"),
             "{cs}"
         );
+    }
+
+    #[test]
+    fn wrapper_path_keeps_native_suffix_in_crate_name() {
+        let make = |crate_name: &str| Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "Foo.cs".into(),
+            language: crate::lang::Lang::Csharp,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: crate_name.into(),
+            exports: vec![],
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        assert_eq!(wrapper_path(&make("native")), "cs/Native.cs");
+        assert_eq!(wrapper_path(&make("foo_native")), "cs/FooNative.cs");
     }
 }

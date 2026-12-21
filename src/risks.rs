@@ -610,6 +610,7 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
                 "-isplit",
                 "-regex",
                 "[regex]",
+                ".regularexpressions",
                 "select-string",
             ]
             .iter()
@@ -880,6 +881,20 @@ mod tests {
             Lang::Powershell,
             "switch -Regex ($s) { '^a' { 1 } }"
         ));
+        assert!(uses_regex(
+            Lang::Powershell,
+            "[System.Text.RegularExpressions.Regex]::Match($s, '^a+$')"
+        ));
+        assert!(uses_regex(
+            Lang::Powershell,
+            "using namespace System.Text.RegularExpressions\n[Regex]::IsMatch($s, '^a+$')"
+        ));
+        assert!(uses_regex(Lang::Powershell, "[Regex]::IsMatch($s, '^a+$')"));
+        assert!(!uses_regex(
+            Lang::Powershell,
+            "[System.Text.StringBuilder]::new()"
+        ));
+        assert!(!uses_regex(Lang::Powershell, "$regularExpressions = 0"));
         assert!(!uses_regex(Lang::Powershell, "$s -eq 'a'"));
     }
 

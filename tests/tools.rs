@@ -30,7 +30,10 @@ fn cli_only(tool: &str, option: &str) -> bool {
         // The MCP server only reads: writing the registry is the person's decision.
         || (tool == "obligations" && matches!(option, "write" | "check"))
         || (tool == "obligations_check"
-            && matches!(option, "write" | "check" | "lang" | "evidence"))
+            && matches!(
+                option,
+                "write" | "check" | "lang" | "evidence" | "package" | "include" | "exclude"
+            ))
 }
 
 fn tools() -> Vec<Value> {

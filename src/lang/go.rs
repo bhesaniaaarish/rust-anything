@@ -82,11 +82,14 @@ fn requirements(go_mod: &str) -> Vec<String> {
         } else {
             None
         };
+        // Go treats a comment as the `indirect` marker only when its whitespace fields
+        // are exactly `indirect`, or start with the field `indirect;` followed by at
+        // least one more field; a lossy-decoded U+FFFD after `indirect` (`// indirect\xe9`)
+        // is not the marker and stays a direct requirement.
         let is_indirect = comment.is_some_and(|c| {
-            c.trim().strip_prefix("indirect").is_some_and(|rest| {
-                rest.is_empty()
-                    || !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
-            })
+            let fields: Vec<&str> = c.split_whitespace().collect();
+            matches!(fields.as_slice(), ["indirect"])
+                || matches!(fields.as_slice(), ["indirect;", _, ..])
         });
         if let Some(spec) = spec
             && !is_indirect
@@ -575,7 +578,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
         if name == "go.mod" {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
             let text = super::without_bom(&text);
             modules.push(Package {
                 name: module_path(text).unwrap_or_else(|| dir.clone()),
@@ -5456,6 +5460,20 @@ import (
     }
 
     #[test]
+    fn a_go_mod_comment_outside_utf8_still_gives_the_module_and_requires() {
+        let scratch = crate::app::temp_dir("latin1-go-mod").unwrap();
+        std::fs::write(
+            scratch.join("go.mod"),
+            b"module example.com/app\n\n// written by Andr\xe9\n\nrequire example.com/dep v1.0.0\n",
+        )
+        .unwrap();
+        let workspace = discover(&scratch).unwrap();
+        assert_eq!(workspace.packages[0].name, "example.com/app");
+        assert_eq!(workspace.packages[0].deps, ["example.com/dep"]);
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
     fn requirements_handles_compact_blocks_comments_tabs_and_quoted_paths() {
         let go_mod = "\
 module example.com/demo
@@ -5483,6 +5501,20 @@ require \"example.com/single-quoted\" v0.3.0
                 "example.com/quoted",
                 "example.com/tabbed",
                 "example.com/single-quoted",
+            ]
+        );
+    }
+
+    #[test]
+    fn requirements_keep_a_dependency_when_the_indirect_marker_is_not_the_whole_token() {
+        let go_mod = "module example.com/app\n\nrequire example.com/dep v1.0.0 // indirect\u{fffd}\nrequire example.com/comma v1.0.0 // indirect, pinned\nrequire example.com/semi v1.0.0 // indirect;\nrequire example.com/semifoo v1.0.0 // indirect;foo\nrequire example.com/pinned v1.0.0 // indirect; pinned\n";
+        assert_eq!(
+            requirements(go_mod),
+            vec![
+                "example.com/dep",
+                "example.com/comma",
+                "example.com/semi",
+                "example.com/semifoo",
             ]
         );
     }

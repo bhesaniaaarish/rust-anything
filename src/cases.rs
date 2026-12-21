@@ -824,6 +824,9 @@ fn write_minimized(
 ) -> Result<bool> {
     let written = write && !dropped.is_empty();
     if written {
+        // Before the recording is replaced: a `recorded-from.json` that cannot take the note
+        // would otherwise be refused after `cases.jsonl` had already changed.
+        crate::recording::check_rehashable(crate_dir)?;
         let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
         let mut out = String::with_capacity(text.len());
         // The BOM belongs to the file even when the first case is dropped.
@@ -1430,6 +1433,37 @@ mod tests {
             err.to_string().contains("recording may be running"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn minimize_refuses_a_recorded_from_that_cannot_take_the_note_before_it_writes() {
+        let dir =
+            std::env::temp_dir().join(format!("ra-cases-minimize-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CASES), RECORDING).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "python",
+                "language": "python",
+                "kind": "pyo3",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for body in ["[]", "3"] {
+            std::fs::write(dir.join(crate::recording::RECORDED_FROM), body).unwrap();
+            let err = minimize(&dir, true).unwrap_err();
+            let after = std::fs::read_to_string(dir.join(CASES)).unwrap();
+            assert!(err.to_string().contains("not a JSON object"), "{err}");
+            assert_eq!(after, RECORDING, "{body}: cases.jsonl was left as it was");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

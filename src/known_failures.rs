@@ -472,7 +472,7 @@ fn stored(crate_dir: &Path) -> Result<Vec<Run>> {
         ),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
     };
-    Ok(text
+    Ok(crate::lang::without_bom(&text)
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect())
@@ -840,6 +840,23 @@ mod tests {
         assert!(format!("{err:#}").contains("UTF-8"), "{err:#}");
         assert_eq!(std::fs::read(&path).unwrap(), misencoded);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_keeps_the_first_run_when_the_file_starts_with_a_utf8_bom() {
+        let dir = temp("history-bom");
+        append(&dir, run(2, "a")).unwrap();
+        let path = dir.join(HISTORY);
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, with_bom).unwrap();
+
+        let runs = history(&dir).unwrap();
+        append(&dir, run(5, "b")).unwrap();
+        let after = history(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(runs, vec![run(2, "a")]);
+        assert_eq!(after, vec![run(2, "a"), run(5, "b")]);
     }
 
     #[test]

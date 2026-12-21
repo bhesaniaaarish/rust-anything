@@ -575,16 +575,16 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             if let Some(p) = packages.iter_mut().find(|p| p.dir == dir) {
                 push_unique(&mut p.deps, deps);
                 push_unique(&mut p.dev_deps, dev);
-                if name.ends_with(".gemspec") {
-                    p.name = name.trim_end_matches(".gemspec").to_string();
+                if let Some(stem) = name.strip_suffix(".gemspec") {
+                    p.name = stem.to_string();
                 }
             } else {
                 let (mut unique_deps, mut unique_dev) = (Vec::new(), Vec::new());
                 push_unique(&mut unique_deps, deps);
                 push_unique(&mut unique_dev, dev);
                 packages.push(Package {
-                    name: if name.ends_with(".gemspec") {
-                        name.trim_end_matches(".gemspec").to_string()
+                    name: if let Some(stem) = name.strip_suffix(".gemspec") {
+                        stem.to_string()
                     } else if dir.is_empty() {
                         root.file_name()
                             .map_or_else(|| "root".into(), |n| n.to_string_lossy().into_owned())
@@ -2420,5 +2420,20 @@ end
         assert_eq!(ws.packages.len(), 1);
         assert_eq!(ws.packages[0].deps, vec!["rack"]);
         assert!(ws.files.iter().any(|f| f.path == "gems.rb"));
+    }
+
+    #[test]
+    fn discover_strips_only_one_gemspec_suffix() {
+        let root = crate::app::temp_dir("ruby-double-gemspec").unwrap();
+        std::fs::write(root.join("Gemfile"), "gem \"rack\"\n").unwrap();
+        std::fs::write(
+            root.join("foo.gemspec.gemspec"),
+            "Gem::Specification.new {}\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages.len(), 1);
+        assert_eq!(ws.packages[0].name, "foo.gemspec");
     }
 }

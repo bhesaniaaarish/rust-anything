@@ -1220,6 +1220,27 @@ fn folder_from(base: &Path, to: &Path) -> String {
     }
 }
 
+/// Remove the saved flags from `recorded-from.json`, for a recording whose flags could not be
+/// saved: an earlier recording's flags left there would be what `record --again` runs.
+pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
+    let path = crate_dir.join(RECORDED_FROM);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        // No file holds no flags.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", path.display()))),
+    };
+    let mut saved: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    let removed = saved
+        .as_object_mut()
+        .and_then(|object| object.remove("invocation"));
+    match removed {
+        Some(_) => write_recorded_from(crate_dir, &path, &saved),
+        None => Ok(()),
+    }
+}
+
 pub fn saved_invocation(crate_dir: &Path) -> Result<Invocation> {
     let dir = crate::app::cli_path(crate_dir);
     let path = crate_dir.join(RECORDED_FROM);
@@ -3024,7 +3045,9 @@ pub(crate) fn stamp_recording(
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
     if let Some(stamped) = stamp_sources(&text, inputs, language) {
-        std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
+        // Through a temporary file: writing in place empties the recording first, so a run stopped
+        // in between would lose every case.
+        crate::setup::write(out, &stamped).with_context(|| format!("writing {}", out.display()))?;
     }
     Ok(())
 }
@@ -3117,16 +3140,37 @@ fn verified_minimize_hashes(
         .then(|| (cases_hash(prior, prior_n), cases_hash(cases, after_n)))
 }
 
+/// The parsed `recorded-from.json` of a crate, `None` when it cannot be read (a recording made
+/// before it existed). A file that is not JSON, or is JSON that cannot take a note (anything but
+/// an object or `null`), is an error that names the file.
+fn saved_recorded_from(crate_dir: &Path) -> Result<Option<Value>> {
+    let path = crate_dir.join(RECORDED_FROM);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let saved: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    // Writing a key into any other JSON value panics, where reading one gives null.
+    if !(saved.is_object() || saved.is_null()) {
+        bail!("{} is not a JSON object", path.display());
+    }
+    Ok(Some(saved))
+}
+
+/// Checks that [`rehash_cases`] will be able to save its note, so `cases --minimize --write` can
+/// refuse before it replaces `cases.jsonl`.
+pub(crate) fn check_rehashable(crate_dir: &Path) -> Result<()> {
+    saved_recorded_from(crate_dir).map(|_| ())
+}
+
 /// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
 /// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
 /// hashed stays without a hash.
 pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(mut saved) = saved_recorded_from(crate_dir)? else {
         return Ok(());
     };
-    let mut saved: Value =
-        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
     if saved.get("cases_hash").is_some() {
         let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
         let n = cases.lines().count();
@@ -5186,6 +5230,41 @@ mod verify_tests {
 }
 
 #[cfg(test)]
+mod invocation_tests {
+    use super::*;
+
+    #[test]
+    fn forgetting_the_invocation_keeps_the_rest_of_the_metadata() {
+        let dir = crate::app::temp_dir("forget-invocation").unwrap();
+        // Nothing to forget without the file.
+        forget_invocation(&dir).unwrap();
+        let path = dir.join(RECORDED_FROM);
+        std::fs::write(
+            &path,
+            r#"{"hash": "abc", "invocation": {"args": ["record", "."], "cwd": "."}}"#,
+        )
+        .unwrap();
+        forget_invocation(&dir).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let again = saved_invocation(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved, json!({ "hash": "abc" }));
+        assert!(again.is_err(), "{again:?}");
+    }
+
+    #[test]
+    fn a_metadata_file_that_cannot_be_read_is_an_error() {
+        let dir = crate::app::temp_dir("forget-invocation-unreadable").unwrap();
+        // A folder where the file should be: no read can succeed, for root too.
+        std::fs::create_dir(dir.join(RECORDED_FROM)).unwrap();
+        let forgot = forget_invocation(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = format!("{:#}", forgot.unwrap_err());
+        assert!(error.contains(RECORDED_FROM), "{error}");
+    }
+}
+
+#[cfg(test)]
 mod source_tests {
     use super::*;
 
@@ -5204,6 +5283,42 @@ mod source_tests {
         );
         assert_eq!(with_from("[1]", &from), "[1]");
         assert_eq!(with_from("{not json}", &from), "{not json}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stamping_replaces_the_recording_instead_of_truncating_it() {
+        // A folder of this test's own: `create_dir` refuses one an earlier run left behind.
+        let dir = (0..)
+            .map(|n| {
+                std::env::temp_dir().join(format!("ra-stamp-atomic-{}-{n}", std::process::id()))
+            })
+            .find(|dir| match std::fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(e) => panic!("creating {}: {e}", dir.display()),
+            })
+            .unwrap();
+        let out = dir.join("cases.jsonl");
+        let held = dir.join("held.jsonl");
+        let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n";
+        std::fs::write(&out, text).unwrap();
+        // A second name for the same file sees an in-place rewrite, and keeps the old bytes when
+        // the recording is replaced through a temporary file.
+        std::fs::hard_link(&out, &held).unwrap();
+        let inputs =
+            vec![json!({ "fn": "f", "args": [1], "from": { "source": "inputs", "line": 1 } })];
+        stamp_recording(&out, &inputs, crate::lang::Lang::Ts).unwrap();
+        let stamped = std::fs::read_to_string(&out).unwrap();
+        let kept = std::fs::read_to_string(&held).unwrap();
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            stamped.contains(r#""from":{"source":"inputs","line":1}"#),
+            "{stamped}"
+        );
+        assert_eq!(kept, text, "the recording was rewritten in place");
+        assert_eq!(leftovers, 2, "a temporary file was left behind");
     }
 
     #[test]
@@ -5333,6 +5448,25 @@ mod source_tests {
             redact_from(&tests),
             json!({ "source": "tests", "file": "t.test.ts", "line": 12 })
         );
+    }
+
+    #[test]
+    fn rehashing_a_recorded_from_that_is_not_an_object_is_an_error_not_a_panic() {
+        let dir = std::env::temp_dir().join(format!("ra-rehash-array-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for body in ["[]", "3", "\"text\"", "true"] {
+            std::fs::write(dir.join(RECORDED_FROM), body).unwrap();
+            let err = rehash_cases(&dir, "", json!({ "dropped": 1, "from": 2 }))
+                .expect_err("a recording that is not an object cannot take a note");
+            assert!(err.to_string().contains("not a JSON object"), "{err}");
+            assert!(err.to_string().contains(RECORDED_FROM), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap(),
+                body
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

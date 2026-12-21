@@ -1,6 +1,6 @@
 import useCopy from '../useCopy'
 import { useRef, useState } from 'react'
-import { GitHubIcon } from '../site/icons'
+import { AgentCopyIcon, GitHubIcon } from '../site/icons'
 import { REPO_URL } from '../../lib/site'
 import { fill, withLocale } from '../../lib/locales'
 import type { Messages } from '../../lib/messages/en'
@@ -107,7 +107,7 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
     <section className="hero" aria-labelledby="hero-title">
       <div className="wrap hero-grid">
         <div className="hero-copy">
-          <a className="announce" href="/pro">
+          <a className="announce" href={locale === 'en' ? '/pro#sample-answer' : '/pro'}>
             <span className="announce-tag">Pro</span>
             <span className="announce-text">{t.announce}</span>
             <span className="announce-go" aria-hidden="true">
@@ -151,17 +151,9 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               </span>
             </span>
             <div className="agent-head">
-              <span className="agent-label">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <rect x="4" y="8" width="16" height="12" rx="3" />
-                  <path d="M12 8V4M10 4h4M9 13v1.5M15 13v1.5M2 13v3M22 13v3" />
-                </svg>
-                {t.agentLabel}
-              </span>
-              <button
-                type="button"
-                onClick={copy}
-              >
+              <span className="agent-label">{t.agentLabel}</span>
+              <button type="button" onClick={copy}>
+                <AgentCopyIcon copied={copied} />
                 <span className="swap-label" aria-live="polite">
                   <span aria-hidden={copied} data-on={!copied}>{t.copy}</span>
                   <span aria-hidden={!copied} data-on={copied}>{t.copied}</span>

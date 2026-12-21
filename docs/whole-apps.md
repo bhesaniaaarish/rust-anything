@@ -36,6 +36,19 @@ rust-anything app replay . --build "./app-go"       # does the rewrite do the sa
 
 The unit tools (`bridge`, `record`, `diff`, `gate`) and `lift` are Rust-specific.
 
+**Gating a Rust port written by hand.** When the port is a crate at `rust/` (next to
+`rust/app-cases`, with no `rust-anything.json` from `bridge`), `gate` on `rust/` or on the
+repository is its definition of done: fmt, clippy, cargo test, unsafe, lockfile, no stub in
+`src/` and no test removed since the last passing gate, then `app replay` of every recorded case
+against the port's build, then `obligations --check` when the repository keeps obligations under
+`rust/`. Give the build with `--build`, or let gate reuse the one the last full
+`app replay --build` that passed saved in `rust/.rust-anything/app-replay-build.json`:
+
+```sh
+rust-anything app replay . --build "rust/target/release/app"   # passes, and saves the build
+rust-anything gate .                                           # replays with the saved build
+```
+
 ### Side effects: email, webhooks and databases
 
 A rewrite can answer with the same JSON and still send an email twice or write different rows.

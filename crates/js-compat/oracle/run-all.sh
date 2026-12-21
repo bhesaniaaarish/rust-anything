@@ -22,4 +22,6 @@ for seed in $(seq 1 15); do run "r$seed" random 20000 "$seed"; done
 for seed in $(seq 1 12); do run "d$seed" dense 20000 "$seed"; done
 for seed in 1 2; do run "s$seed" str 50000 "$seed"; done
 for seed in 1 2; do run "c$seed" classes 3000 "$seed"; done
+for seed in 1 2 3; do run "u$seed" unicode 20000 "$seed"; done
+for seed in 1 2 3; do run "ud$seed" udense 20000 "$seed"; done
 echo done >> "$OUT/summary.jsonl"

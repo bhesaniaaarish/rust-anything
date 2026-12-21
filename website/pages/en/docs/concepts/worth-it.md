@@ -76,7 +76,9 @@ When a port could pay off, `worth-it` adds a rough agent cost per function: 0.3M
 
 ## What Pro adds
 
-The free answer tells you when to stop. [Rust Anything Pro](/pro#worth-it) tells you what you would get and what it would cost:
+If the free verdict says to keep the original, stop there. If it says “worth a closer look”, [compare a free result with a Pro assessment](/pro#sample-answer) before choosing a function to benchmark.
+
+[Rust Anything Pro](/pro#worth-it) tells you what you would get and what it would cost:
 
 - **A realistic speedup range** for each plan, from the speedups recorded ports in your language actually reached, never above the ceiling.
 - **Token cost and pass rate** for each plan, by language and file size.

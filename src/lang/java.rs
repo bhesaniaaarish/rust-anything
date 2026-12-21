@@ -528,7 +528,7 @@ pub fn resolve(
     if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
         return super::Resolution::Stdlib;
     }
-    let path = spec.trim_end_matches(".*").replace('.', "/");
+    let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
     for (package, p) in ws.packages.iter().enumerate() {
         // A root package can contain nested builds whose files belong to those builds.
         let owns_candidate = |i: usize| {
@@ -3381,5 +3381,26 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn resolve_strips_only_one_wildcard_suffix() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([("src/a/b.java", 0)]);
+        let dirs = DirIndex(HashMap::new());
+        assert!(matches!(
+            resolve("a.b.*", &index, &ws, &dirs),
+            crate::lang::Resolution::File(0)
+        ));
     }
 }

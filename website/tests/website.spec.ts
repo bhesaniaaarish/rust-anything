@@ -65,7 +65,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await page.goto('/pro')
     const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
     const intro = page.getByRole('heading', { level: 1 })
-    await expect(intro).toHaveText('Catch behavior changes in a Rust rewrite')
+    await expect(intro).toHaveText('Which function is worth porting to Rust?')
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
@@ -170,7 +170,7 @@ test('seller signup requires a positive acknowledgement and preserves failed sub
     await expect(email).toHaveValue('test@example.org')
   }
   await submit.click()
-  await expect(page.getByRole('status')).toContainText('seller waitlist')
+  await expect(page.locator('#sell').getByRole('status')).toContainText('seller waitlist')
   expect(requests).toBe(3)
 })
 
@@ -534,7 +534,111 @@ test('each Security example offers a readable and copyable prompt for the select
     expect(text).toContain('security_list')
     expect(text).toContain('security_get')
     expect(text).toContain(JSON.stringify({ name: id, manifest: true }))
-    await example.getByRole('button', { name: 'Copy prompt' }).click()
+    const copy = example.getByRole('button', { name: 'Copy prompt' })
+    await expect(copy.locator('svg rect')).toBeVisible()
+    await copy.click()
+    await expect(example.getByRole('button', { name: 'Copied' }).locator('svg path')).toBeVisible()
     await expect(page.locator('body')).toHaveAttribute('data-copied', text)
+  }
+})
+
+test('desktop navigation stays on a single centered row', async ({ page }) => {
+  for (const [width, path] of [[1024, '/'], [1280, '/pro'], [1440, '/docs/guides/rustify']] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(path)
+    await page.evaluate(() => document.fonts.ready)
+    const nav = page.locator('header nav:visible').first()
+    const links = nav.locator('a')
+    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Rustify', 'Pro'])
+    const centers = await links.evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }))
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1)
+    expect(await nav.locator('a[aria-current="page"]').count()).toBe(path === '/' ? 0 : 1)
+  }
+})
+
+for (const width of [320, 1440]) {
+  test(`home offers the Pro example and pricing separately from the free CLI at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 })
+    await page.goto('/')
+    await expect(page.locator('.announce')).toHaveAttribute('href', '/pro#sample-answer')
+    const actions = page.locator('.cta-actions')
+    await expect(actions.getByText('Start with the free CLI')).toHaveAttribute('href', '/docs/introduction/quick-start')
+    expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await actions.getByText('Compare Pro plans').click()
+    await expect(page.locator('#pricing')).toBeInViewport()
+  })
+}
+
+test('a page-specific prompt can be previewed and copied at mobile width', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 320, height: 740 })
+  for (const [route, part] of [['concepts/worth-it', 'rust-anything worth-it'], ['guides/rustify', 'Rustify on Mac'], ['migrate/cli-parity', 'exit status']]) {
+    await page.goto('/docs/' + route)
+    const panel = page.locator('[data-agent-prompt]')
+    await expect(panel.locator('summary img')).toHaveAttribute('src', '/logo-mark-96.webp')
+    await panel.locator('summary').click()
+    const body = await panel.locator('p').innerText()
+    expect(body).toContain(part)
+    expect(body).toContain('https://rustanything.ai/docs/' + route)
+    const copy = panel.getByRole('button', { name: 'Copy agent prompt', exact: true })
+    await expect(copy.locator('svg[aria-hidden="true"] rect')).toBeVisible()
+    await copy.click()
+    await expect(panel.locator('button svg rect')).toHaveCount(0)
+    await expect(panel.getByRole('button')).toHaveText('Copied')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(body)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  }
+})
+
+test('clipboard failure reveals the prompt for manual copying', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await page.goto('/docs/concepts/worth-it')
+  await page.getByRole('button', { name: 'Copy agent prompt' }).click()
+  await expect(page.locator('[data-agent-prompt] p')).toBeVisible()
+})
+
+test('Rustify previews and docs code follow the selected theme', async ({ page }) => {
+  await page.addInitScript(() => { if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark') })
+  await page.goto('/docs/guides/rustify')
+  const preview = page.locator('img[src*="rustify-assess-light"]')
+  await expect(preview).toHaveCSS('content', /rustify-assess-dark/)
+  await page.getByRole('button', { name: /^Theme: Dark/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(preview).toHaveCSS('content', 'normal')
+  await page.goto('/docs/concepts/worth-it')
+  await expect(page.locator('.void-md div[class*="language-"]').first()).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+})
+
+test('without JavaScript the preview works and the copy action stays disabled', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false, baseURL })
+  try {
+    await page.goto('/docs/concepts/worth-it')
+    const panel = page.locator('[data-agent-prompt]')
+    await expect(panel.getByRole('button')).toBeDisabled()
+    await expect(panel.locator('summary img')).toHaveAttribute('src', '/logo-mark-96.webp')
+    await panel.locator('summary').click()
+    await expect(panel.locator('p')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('mobile prompt actions show the agent and confirm copying', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 320, height: 780 })
+  for (const route of ['/', '/pro/setup']) {
+    await page.goto(route)
+    const buttons = route === '/' ? page.locator('.agent-head button') : page.getByRole('button', { name: /^Copy .*prompt$/ })
+    await expect(buttons).toHaveCount(route === '/' ? 1 : 3)
+    for (const button of (await buttons.all()).reverse()) {
+      await expect(button.locator('svg[aria-hidden="true"] rect')).toBeVisible()
+      await button.click()
+      await expect(page.getByRole('button', { name: 'Copied', exact: true }).locator('svg path').first()).toBeVisible()
+      await expect(button.locator('svg rect')).toHaveCount(0)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   }
 })

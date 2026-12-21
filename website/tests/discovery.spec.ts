@@ -74,3 +74,33 @@ test('the event endpoint rejects anything it does not need', async ({ request, b
   expect(await send('not json')).toBe(400)
   expect(await send({ page: '/', to: 'pro', note: 'x'.repeat(400) })).toBe(413)
 })
+
+test('sample, pricing and calculator actions omit inputs, queries and fragments', async ({ page }) => {
+  const events: unknown[] = []
+  await page.route('**/api/event', async route => {
+    events.push(route.request().postDataJSON())
+    await route.fulfill({ status: 204 })
+  })
+  await page.goto('/pro?source=example')
+  await expect(page.locator('[data-nosnippet] #sell')).toHaveCount(1)
+  await page.getByRole('link', { name: 'View sample' }).click()
+  await expect(page.locator('#sample-answer')).toBeInViewport()
+  await page.getByRole('link', { name: 'Compare Pro plans' }).click()
+  await expect(page.locator('#pricing')).toBeInViewport()
+  const slider = page.locator('#share')
+  await expect(slider).toBeEnabled()
+  await slider.press('Home')
+  await slider.press('End')
+  await page.locator('#speed-budget a').click()
+  await expect.poll(() => events).toEqual(['sample', 'pricing', 'calculator-used', 'sample'].map(to => ({ page: '/pro', to })))
+})
+
+test('DNT prevents sample tracking', async ({ page }) => {
+  const events: string[] = []
+  await page.addInitScript(() => Object.defineProperty(navigator, 'doNotTrack', { value: '1' }))
+  page.on('request', r => r.url().endsWith('/api/event') && events.push(r.url()))
+  await page.goto('/pro')
+  await page.getByRole('link', { name: 'View sample' }).click()
+  await expect(page.locator('#sample-answer')).toBeInViewport()
+  expect(events).toEqual([])
+})

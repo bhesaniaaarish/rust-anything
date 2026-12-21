@@ -4,6 +4,8 @@
 //   node oracle/gen.js dense <count> <seed>    mostly valid random patterns over a small alphabet
 //   node oracle/gen.js str <count> <seed>      replace, replaceAll and split with string patterns
 //   node oracle/gen.js classes <count> <seed>  case-insensitive classes of ranges, over every code unit
+//   node oracle/gen.js unicode <count> <seed>  random patterns with the u flag, property escapes and astral text
+//   node oracle/gen.js udense <count> <seed>   valid u-flag patterns over a small alphabet with astral and case-folding characters
 //   node oracle/gen.js fixed                   hand-written cases for every feature
 //   MASKITO=<checkout> node oracle/gen.js maskito   every regex of maskito core/kit with mixed inputs
 //                                              (a Maskito checkout with node_modules, as scripts/prepare.sh of maskito-rs makes)
@@ -46,14 +48,14 @@ const JUNK = [
   '',
 ];
 
-const LIT = [
+const BASE_LIT = [
   'a', 'b', 'c', 'x', 'A', 'B', 'z', '0', '1', '2', '9', ' ', '-', ',', ':', '_', '"', "'", '=', '#', '%', '@', '~', '!', '<', '>', '&',
   '\u00DF', '\u017F', '\u212A', 'k', 'K', 's', 'S', '\u00B5', '\u03BC', '\u039C', '\u03C3', '\u03C2', '\u03A3', '\u0130', '\u0131', 'i', 'I',
   '\uD83D', '\uDE00', '\uFF11', '\u2028', '\n', '\r', '\t', '\u00E9', '\u00C9', '\u00FF', '\u0178', '\u01C5', '\u01C6', '\u01C4', '\u1E9E',
   '\u0345', '\u03B9', '\u1FBE', '\u0399', '\u00D7', '\u00F7', '\u0000', '\u00A0', '\uFEFF', '\u3000', 'y', 'Y', '{', '}', ']',
 ];
 
-const ESC = [
+const BASE_ESC = [
   '\\d', '\\D', '\\w', '\\W', '\\s', '\\S', '\\b', '\\B', '\\n', '\\r', '\\t', '\\v', '\\f', '\\0', '\\00', '\\01', '\\07', '\\08', '\\1',
   '\\2', '\\3', '\\4', '\\8', '\\9', '\\10', '\\11', '\\12', '\\19', '\\377', '\\400', '\\777', '\\x41', '\\x4', '\\xg', '\\x', '\\xff',
   '\\u0041', '\\u004', '\\u{41}', '\\u{2}', '\\u', '\\uD83D', '\\uDE00', '\\u00df', '\\u212a', '\\cA', '\\cz', '\\c1', '\\c_', '\\c',
@@ -62,7 +64,7 @@ const ESC = [
   '\\q', '\\K', '\\M',
 ];
 
-const CLASS_ESC = [
+const BASE_CLASS_ESC = [
   '\\d', '\\D', '\\w', '\\W', '\\s', '\\S', '\\b', '\\B', '\\-', '\\c1', '\\c_', '\\cA', '\\c', '\\c!', '\\x41', '\\x4', '\\u0041',
   '\\u{41}', '\\0', '\\08', '\\1', '\\12', '\\8', '\\k', '\\k<a>', '\\]', '\\[', '\\\\', '\\^', '\\n', '\\p', '\\.', '\\uD83D', '\\377',
 ];
@@ -85,10 +87,30 @@ const TEMPLATES = [
   '$99', '$<>', '[$&]', '$11', '$3$2$1', '$<a', '-$<b>-', '$2$', '$$1', '$<a>$1',
 ];
 
-function makeGen(rng) {
+const U_LIT = [
+  '\\u{1F600}', '\\u{1F601}', '\\u{10400}', '\\u{10428}', '\\u{1D400}', '\\u0390', '\\u1FD3', '\\u1E9E', '\\u03A3', 'i', 'I', '\\u{E0041}',
+  '\u{1F600}', '\u{10428}',
+];
+const U_ESC = [
+  '\\p{L}', '\\p{Lu}', '\\p{Ll}', '\\p{M}', '\\p{N}', '\\p{Nd}', '\\P{L}', '\\P{Lu}', '\\p{Extended_Pictographic}', '\\p{Emoji_Modifier}',
+  '\\p{Emoji}', '\\p{sc=Greek}', '\\p{scx=Grek}', '\\p{Script=Latin}', '\\p{Any}', '\\p{ASCII}', '\\P{Assigned}', '\\p{gc=Cs}',
+  '\\p{Lowercase}', '\\p{White_Space}', '\\p{General_Category=Letter}', '\\p{Script_Extensions=Deseret}', '\\p{l}', '\\p{Latin}',
+  '\\p{L', '\\pL', '\\p{}', '\\p{=L}', '\\p{gc=}', '\\p{Lowercase=Y}', '\\u{110000}', '\\u{}', '\\u{0}', '\\u{D83D}', '\\u{DE00}',
+  '\\uD83D\\uDE00', '\\u{1F600}', '\\u{10ffff}', '\\c0', '\\x4', '\\00', '\\01', '\\0', '\\-', '\\k<a>', '\\8',
+];
+const U_CLASS_ESC = [
+  '\\p{L}', '\\P{Ll}', '\\p{Nd}', '\\p{sc=Grek}', '\\p{Foo}', '\\u{1F600}', '\\u{10400}', '\\uD83D\\uDE00', '\\uD83D', '\\uDE00', '\\-',
+  '\\01', '\\c_',
+];
+const U_EXTRA_INPUT = ['\u{1F600}', '\u{1F601}', '\u{10400}', '\u{10428}', '\u{1D400}', '\u0390', '\u1FD3', '\u1E9E', 'I', 'i', '\u0130', '\u0131'];
+
+function makeGen(rng, unicode = false) {
   const int = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
   const pick = (a) => a[Math.floor(rng() * a.length)];
   const chance = (p) => rng() < p;
+  const LIT = unicode ? BASE_LIT.concat(U_LIT, U_LIT) : BASE_LIT;
+  const ESC = unicode ? BASE_ESC.concat(U_ESC, U_ESC) : BASE_ESC;
+  const CLASS_ESC = unicode ? BASE_CLASS_ESC.concat(U_CLASS_ESC, U_CLASS_ESC) : BASE_CLASS_ESC;
 
   function genClass() {
     let s = '[';
@@ -148,7 +170,8 @@ function makeGen(rng) {
   function genFlags() {
     let f = '';
     for (const c of ['g', 'i', 'm', 's', 'y', 'd']) if (chance(c === 'd' ? 0.05 : c === 'g' ? 0.4 : 0.25)) f += c;
-    // Invalid flags; u and v alone are valid but out of scope (jsre refuses them).
+    if (unicode) f += 'u';
+    // Invalid flags; v alone is valid but out of scope (jsre refuses it).
     if (chance(0.01)) f = pick(['gg', 'x', 'uv', 'G', 'l', ' ', 'gimsyd', 'dgimsuvy', 'yy', 'dgimsyx', 'gimsydgims', 'iui', 'vgv']);
     if (chance(0.05)) f = f.split('').reverse().join('');
     return f;
@@ -171,6 +194,7 @@ function makeGen(rng) {
     // Literal characters of the pattern are likely to match.
     const alphabet = Array.from(pattern.replace(/\\./g, '')).flatMap((c) => (c.length > 1 ? [c[0], c[1]] : [c]));
     const extra = ['a', 'b', 'A', '1', '0', ' ', '-', '\n', '\u017F', '\u212A', 'k', '\u00DF', '\uD83D', '\uDE00', '_', '9', 'x', 'B'];
+    if (unicode) extra.push(...U_EXTRA_INPUT, ...Array.from(pattern).filter((c) => c.length > 1));
     const pool = alphabet.length ? alphabet.concat(extra) : extra;
     const r = rng();
     let s;
@@ -762,6 +786,113 @@ function makeDenseGen(rng) {
   return { genCase };
 }
 
+// Valid patterns with the u flag over a small alphabet: astral characters,
+// lone surrogates, characters that fold together only in Unicode mode, and
+// property escapes, in groups, lookarounds, back references and loops.
+function makeUnicodeDenseGen(rng) {
+  const int = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
+  const pick = (a) => a[Math.floor(rng() * a.length)];
+  const chance = (p) => rng() < p;
+  const LITS = [
+    'a', 'a', 'b', 'k', 'K', 's', 'S', '\\u017F', '\\u212A', '\\u00DF', '\\u1E9E', 'i', 'I', '\\u0130', '\\u0131', '\\u03C3', '\\u03C2',
+    '\\u0390', '\\u1FD3', '\\u{1F600}', '\u{1F600}', '\\u{1F601}', '\\u{10400}', '\u{10428}', '\\uD83D', '\\uDE00', '\\uD83D\\uDE00',
+    '\\u{D83D}\\uDE00', ' ', '-', '\\n', '1', '\\u{1F3FB}',
+  ];
+  const SETS = [
+    '.', '[^]', '[\\s\\S]', '\\w', '\\W', '\\d', '\\D', '\\s', '\\S', '[^a]', '[ab]', '[a-z]', '[\\u{1F600}-\\u{1F64F}]', '[^\\u{1F600}]',
+    '[\\uD83D\\uDE00]', '[\\uD83D]', '[\\uDE00]', '[\\uD800-\\uDFFF]', '[^\\uD800-\\uDFFF]', '\\p{L}', '\\p{Lu}', '\\p{Ll}', '\\P{Lu}',
+    '\\P{L}', '\\p{N}', '\\p{M}', '\\p{Extended_Pictographic}', '\\p{Emoji_Modifier}', '[\\p{L}\\p{N}]', '[^\\p{L}\\p{N}_]',
+    '[\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\uFE0F\\u200D]', '\\p{sc=Deseret}', '[^\\P{Lu}]', '[\\P{Lu}]', '[\\w-]', '[\u017Fk]',
+    '[^\\W]', '[\\u{10400}-\\u{1044F}]',
+  ];
+  const ANCH = ['^', '$', '\\b', '\\B'];
+  const QUANT = ['*', '+', '?', '*?', '+?', '??', '{0,2}', '{2}', '{1,3}?', '{2,}', '{0}', '{1}'];
+  const OPEN = ['(', '(', '(?:', '(?:', '(?<x>', '(?=', '(?!', '(?<=', '(?<!', '(?<=', '(?<!'];
+  const ALPHA = [
+    'a', 'a', 'b', 'k', 'K', 's', 'S', '\u017F', '\u212A', '\u00DF', '\u1E9E', 'i', 'I', '\u0130', '\u0131', '\u03C3', '\u03C2',
+    '\u03A3', '\u0390', '\u1FD3', '\u{1F600}', '\u{1F600}', '\u{1F601}', '\u{10400}', '\u{10428}', '\uD83D', '\uDE00', '\uDBFF',
+    ' ', '-', '\n', '1', '\u{1F3FB}', '\uFE0F', 'A', '_', '\u{1D400}',
+  ];
+  let groups = 0;
+  let named = false;
+  function atom(depth) {
+    const r = rng();
+    if (r < 0.38) return { p: pick(LITS), kind: 'char' };
+    if (r < 0.6) return { p: pick(SETS), kind: 'set' };
+    if (r < 0.67) return { p: pick(ANCH), kind: 'assert' };
+    if (r < 0.73 && groups > 0) return { p: named && chance(0.2) ? '\\k<x>' : '\\' + int(1, Math.min(groups, 3)), kind: 'backref' };
+    if (depth < 3) {
+      let open = pick(OPEN);
+      if (open === '(?<x>' && named) open = '(';
+      if (open === '(?<x>') named = true;
+      if (open === '(' || open === '(?<x>') groups++;
+      const look = open.startsWith('(?=') || open.startsWith('(?!') || open.startsWith('(?<=') || open.startsWith('(?<!');
+      return { p: open + alt(depth + 1) + ')', kind: look ? 'look' : 'group' };
+    }
+    return { p: pick(LITS), kind: 'char' };
+  }
+  function term(depth) {
+    const a = atom(depth);
+    if (!chance(0.4) || a.kind === 'assert' || a.kind === 'look') return a;
+    return { p: a.p + pick(QUANT), kind: 'quantified' };
+  }
+  function seq(depth) {
+    const n = int(depth === 0 ? 1 : 0, depth === 0 ? 5 : 3);
+    let p = '';
+    let prev = null;
+    for (let i = 0; i < n; i++) {
+      const x = term(depth);
+      if (prev === 'backref' && /^[0-9]/.test(x.p)) p += '(?:)';
+      p += x.p;
+      prev = x.kind;
+    }
+    return p;
+  }
+  function alt(depth) {
+    let p = seq(depth);
+    while (chance(0.25)) p += '|' + seq(depth);
+    return p;
+  }
+  function nested(p) {
+    let depth = 0;
+    let deep = 0;
+    let count = 0;
+    for (let i = 0; i < p.length; i++) {
+      if (p[i] === '\\') {
+        i++;
+        continue;
+      }
+      if (p[i] === '(') depth++;
+      if (p[i] === ')') depth--;
+      if ('*+{'.includes(p[i])) {
+        count++;
+        if (depth > 0) deep++;
+      }
+    }
+    return deep > 0 && count >= 2;
+  }
+  function genCase(id) {
+    groups = 0;
+    named = false;
+    let f = 'u';
+    for (const c of ['g', 'i', 'm', 's', 'y']) if (chance(c === 'i' ? 0.45 : c === 'g' ? 0.4 : 0.2)) f += c;
+    const p = alt(0);
+    const isNested = nested(p);
+    const inputs = [];
+    for (let i = 0; i < 3; i++) {
+      const n = isNested ? int(0, 9) : chance(0.05) ? int(30, 120) : int(0, 14);
+      let s = '';
+      for (let j = 0; j < n; j++) s += pick(ALPHA);
+      inputs.push(s);
+    }
+    const len = inputs[0].length;
+    const li = [int(0, 2), int(0, len + 1), len, len + 1];
+    const tpl = [pick(DENSE_TEMPLATES), pick(DENSE_TEMPLATES) + pick(DENSE_TEMPLATES)];
+    return { id, p: toUnits(p), f, inputs: inputs.map(toUnits), li, tpl: tpl.map(toUnits) };
+  }
+  return { genCase };
+}
+
 // V8's non-Unicode Canonicalize (ES2025 22.2.2.7.3) and the sets it implies.
 function canonicalize(u) {
   const s = String.fromCharCode(u).toUpperCase();
@@ -882,7 +1013,14 @@ function main() {
   const [cmd, a1, a2] = process.argv.slice(2);
   const out = [];
   const write = () => process.stdout.write(out.join('\n') + (out.length ? '\n' : ''));
-  const gens = { random: makeGen, dense: makeDenseGen, str: makeStrGen, classes: makeClassGen };
+  const gens = {
+    random: makeGen,
+    dense: makeDenseGen,
+    str: makeStrGen,
+    classes: makeClassGen,
+    unicode: (rng) => makeGen(rng, true),
+    udense: makeUnicodeDenseGen,
+  };
   if (gens[cmd]) {
     const count = Number(a1 || 1000);
     const seed = Number(a2 || 1);
@@ -957,7 +1095,7 @@ function main() {
     }
     write();
   } else {
-    process.stderr.write('usage: gen.js random|dense|str|classes <count> <seed> | fixed | maskito [list]\n');
+    process.stderr.write('usage: gen.js random|dense|str|classes|unicode|udense <count> <seed> | fixed | maskito [list]\n');
     process.exit(2);
   }
 }

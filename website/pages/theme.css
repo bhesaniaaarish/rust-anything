@@ -93,12 +93,12 @@
 }
 
 .void-md div[class*='language-'] {
-  background: #111111 !important;
+  background: var(--card) !important;
   border-radius: 16px;
-  border: 1px solid #111111 !important;
+  border: 1px solid var(--line) !important;
 }
-.void-md div[class*='language-'] pre.shiki,
-.void-md div[class*='language-'] pre.shiki span {
+[data-theme='dark'] .void-md div[class*='language-'] pre.shiki,
+[data-theme='dark'] .void-md div[class*='language-'] pre.shiki span {
   color: var(--shiki-dark) !important;
 }
 /* The GitHub Dark comment token loses contrast on the dark code panel. */
@@ -106,7 +106,7 @@
   --shiki-dark: #a5aeb7 !important;
 }
 .void-md div[class*='language-'] .copy {
-  color: #c9ccce;
+  color: var(--muted);
 }
 [data-theme='dark'] .void-md div[class*='language-'] {
   background: var(--bg-soft) !important;
@@ -126,11 +126,7 @@
   color: var(--good);
 }
 @media (hover: none), (pointer: coarse) {
-  /* The GitHub Dark comment token loses contrast on the dark code panel. */
-.void-md div[class*='language-'] pre.shiki span[style*='--shiki-dark:#6a737d' i] {
-  --shiki-dark: #a5aeb7 !important;
-}
-.void-md div[class*='language-'] .copy {
+  .void-md div[class*='language-'] .copy {
     opacity: 1;
   }
 }
@@ -145,8 +141,8 @@
   font-family: var(--font-mono);
   font-size: 0.75rem;
   line-height: 1.2;
-  color: #c9ccce;
-  background: #1b1b1b;
+  color: var(--muted);
+  background: var(--bg-soft);
   border-radius: 16px 16px 0 0;
 }
 [data-theme='dark'] .void-md .code-filename {

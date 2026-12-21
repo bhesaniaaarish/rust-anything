@@ -125,6 +125,10 @@ pub(crate) fn step(
             Next::person("record an input whose answer is a plain string, number or boolean")
         }
         "held-out" if reason == "turned off" => run("gate", "run the gate with its new inputs on"),
+        "held-out" if reason == crate::gate::APP_HELD_OUT => Next::person(
+            "record cases for the inputs callers send that the recording lacks, with `app record \
+             --inputs FILE`",
+        ),
         "held-out" if reason.starts_with("not tried for") => Next::person(
             "new inputs are not generated for this kind of port: add inputs of your own with \
              `record --inputs FILE`",

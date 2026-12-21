@@ -3401,3 +3401,154 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
     }
     assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }
+
+fn unit_with<'r>(report: &'r Report, file: &str) -> &'r UnitReport {
+    report
+        .units
+        .iter()
+        .find(|u| u.files.iter().any(|f| f == file))
+        .unwrap_or_else(|| panic!("no unit holds {file}: {:?}", report.units))
+}
+
+fn has_dynamic_code(unit: &UnitReport) -> bool {
+    unit.risks.iter().any(|r| r.risk == Risk::DynamicCode)
+}
+
+#[test]
+fn a_require_of_a_path_joined_to_dirname_is_an_internal_dependency() {
+    let root = std::env::temp_dir().join(format!("ra-require-dirname-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"r","version":"1.0.0","bin":{"r":"cli.js"}}"#,
+            ),
+            (
+                "cli.js",
+                "#!/usr/bin/env node\nconst path = require(\"path\");\nif (process.argv[2] === \"x\") {\n  process.exitCode = require(path.join(__dirname, \"lib.js\")).main();\n  return;\n}\nconsole.log(\"hi\");\n",
+            ),
+            ("lib.js", "exports.main = () => 0;\n"),
+        ],
+    );
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let cli = unit_with(&report, "cli.js");
+    assert_ne!(cli.status, Status::Blocked, "{cli:?}");
+    assert!(!has_dynamic_code(cli), "{cli:?}");
+    let lib = unit_with(&report, "lib.js");
+    assert!(
+        cli.id == lib.id || cli.internal_deps.contains(&lib.id),
+        "{cli:?}"
+    );
+}
+
+#[test]
+fn a_require_through_consts_built_from_dirname_is_followed() {
+    let root = std::env::temp_dir().join(format!("ra-require-consts-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"u","version":"1.0.0","bin":{"u":"cli/install.js"}}"#,
+            ),
+            (
+                "cli/install.js",
+                "#!/usr/bin/env node\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst args = process.argv.slice(2);\nconst root = path.join(__dirname, \"..\");\nconst skill = path.join(root, \"skills\", \"u\");\n\nif (args[0] === \"detect\") {\n  process.exitCode = require(path.join(skill, \"scripts\", \"detect.js\")).main(args.slice(1));\n} else {\n  fs.writeFileSync(path.join(skill, \"out.txt\"), \"x\");\n}\n",
+            ),
+            (
+                "skills/u/scripts/detect.js",
+                "exports.main = (args) => args.length;\n",
+            ),
+        ],
+    );
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let cli = unit_with(&report, "cli/install.js");
+    assert_ne!(cli.status, Status::Blocked, "{cli:?}");
+    assert!(!has_dynamic_code(cli), "{cli:?}");
+    let detect = unit_with(&report, "skills/u/scripts/detect.js");
+    assert!(cli.internal_deps.contains(&detect.id), "{cli:?}");
+}
+
+#[test]
+fn requires_fixed_at_load_time_are_followed_and_runtime_ones_stay_blocked() {
+    let root = std::env::temp_dir().join(format!("ra-require-kinds-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"k","version":"1.0.0"}"#),
+            ("lib/target.js", "exports.f = () => 1;\n"),
+            (
+                "resolve/a.js",
+                "const path = require(\"path\");\nexports.g = () => require(path.resolve(__dirname, \"..\", \"lib\", \"target.js\")).f();\n",
+            ),
+            (
+                "concat/a.js",
+                "exports.g = () => require(\"../\" + \"lib/target\").f();\n",
+            ),
+            (
+                "template/a.js",
+                "const name = \"target\";\nexports.g = () => require(`../lib/${name}.js`).f();\n",
+            ),
+            (
+                "plus/a.js",
+                "exports.g = () => require(__dirname + \"/../lib/target.js\").f();\n",
+            ),
+            (
+                "param/a.js",
+                "const path = require(\"path\");\nexports.g = (name) => require(path.join(__dirname, name)).f();\n",
+            ),
+            (
+                "argv/a.js",
+                "const path = require(\"path\");\nexports.g = () => require(path.join(__dirname, process.argv[2])).f();\n",
+            ),
+            (
+                "mutable/a.js",
+                "const path = require(\"path\");\nlet dir = __dirname;\nexports.set = (d) => { dir = d; };\nexports.g = () => require(path.join(dir, \"x.js\")).f();\n",
+            ),
+            (
+                "shadowed/a.js",
+                "const path = require(\"path\");\nconst lib = path.join(__dirname, \"..\", \"lib\");\nexports.g = (lib) => require(path.join(lib, \"target.js\")).f();\n",
+            ),
+            ("evil/a.js", "exports.g = (s) => eval(s);\n"),
+            ("ctor/a.js", "exports.g = (s) => new Function(s)();\n"),
+            (
+                "unfollowed/a.js",
+                "const path = require(\"path\");\nconst base = path.dirname(require.resolve(\"some-pkg/package.json\"));\nexports.g = () => require(path.join(base, \"lib\", \"x.js\")).f();\n",
+            ),
+        ],
+    );
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let target = unit_with(&report, "lib/target.js").id.clone();
+    for file in ["resolve/a.js", "concat/a.js", "template/a.js", "plus/a.js"] {
+        let u = unit_with(&report, file);
+        assert_ne!(u.status, Status::Blocked, "{file}: {u:?}");
+        assert!(!has_dynamic_code(u), "{file}: {u:?}");
+        assert!(u.internal_deps.contains(&target), "{file}: {u:?}");
+    }
+    for file in [
+        "param/a.js",
+        "argv/a.js",
+        "mutable/a.js",
+        "shadowed/a.js",
+        "evil/a.js",
+        "ctor/a.js",
+    ] {
+        let u = unit_with(&report, file);
+        assert_eq!(u.status, Status::Blocked, "{file}: {u:?}");
+        assert!(has_dynamic_code(u), "{file}: {u:?}");
+    }
+    let unfollowed = unit_with(&report, "unfollowed/a.js");
+    assert_eq!(unfollowed.status, Status::Caution, "{unfollowed:?}");
+    assert!(!has_dynamic_code(unfollowed), "{unfollowed:?}");
+    assert!(
+        unfollowed
+            .notes
+            .iter()
+            .any(|n| n.contains("unfollowed/a.js:3")),
+        "{unfollowed:?}"
+    );
+}

@@ -46,7 +46,8 @@ pub(crate) fn module_of(m: &Manifest) -> Result<(PathBuf, String, String)> {
     loop {
         let go_mod = dir.join("go.mod");
         if go_mod.try_exists()? {
-            let text = std::fs::read_to_string(&go_mod)?;
+            let bytes = std::fs::read(&go_mod)?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
             let path = crate::lang::go::module_path(&text)
                 .with_context(|| format!("no `module` line in {}", go_mod.display()))?;
             return Ok((dir, text, path));
@@ -124,8 +125,8 @@ fn build_driver(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
     // and the sentinel lookup must describe the wrapper it actually imports.
     let (target_dir, go_mod, target_module, source) = if rust {
         let wrapper = crate_dir.join("go").canonical()?;
-        let text =
-            std::fs::read_to_string(wrapper.join("go.mod")).context("reading wrapper go/go.mod")?;
+        let bytes = std::fs::read(wrapper.join("go.mod")).context("reading wrapper go/go.mod")?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let module = wrapper_module(m);
         anyhow::ensure!(
             crate::lang::go::module_path(&text).as_ref() == Some(&module),
@@ -304,6 +305,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn module_of_reads_a_go_mod_with_a_non_utf8_comment() {
+        let dir = crate::app::temp_dir("go-mod-non-utf8-comment").unwrap();
+        std::fs::write(
+            dir.join("go.mod"),
+            b"module example.com/app\n\n// written by Andr\xe9\n",
+        )
+        .unwrap();
+        let m = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: ".".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "app-rs".into(),
+            exports: Vec::new(),
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let (root, text, module) = module_of(&m).unwrap();
+        assert_eq!(root, dir);
+        assert_eq!(module, "example.com/app");
+        assert!(text.contains("Andr"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_driver_for_a_module_before_go_1_18_still_builds() {
         assert_eq!(
             go_version("module example.com/old\n\ngo 1.16\n"),
@@ -370,9 +406,11 @@ mod tests {
             domain: Default::default(),
         };
         let built = build_driver(&crate_dir, &m, false);
-        let driver =
-            std::fs::read_to_string(crate_dir.join(WORK_DIR).join("go-original").join("go.mod"))
-                .unwrap_or_default();
+        let driver = String::from_utf8_lossy(
+            &std::fs::read(crate_dir.join(WORK_DIR).join("go-original").join("go.mod"))
+                .unwrap_or_default(),
+        )
+        .into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(built.is_ok(), "{driver}\n{:#}", built.err().unwrap());
     }

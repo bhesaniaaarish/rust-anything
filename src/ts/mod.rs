@@ -5,6 +5,7 @@ pub mod discover;
 pub mod engines;
 pub mod exports;
 pub mod jsdoc;
+pub mod require_path;
 pub mod scan;
 pub mod shape;
 pub mod tsconfig;

@@ -3,6 +3,8 @@ import { useFrontmatter } from '@void/md'
 import Navbar from '../../../components/site/Navbar' with { island: 'load' }
 import Toc from '../../../components/docs/Toc' with { island: 'load' }
 import Sidebar from '../../../components/docs/Sidebar'
+import AgentPrompt from '../../../components/docs/AgentPrompt' with { island: 'load' }
+import { promptProps } from '../../../lib/docPrompt'
 import Breadcrumb from '../../../components/docs/Breadcrumb'
 import Pager from '../../../components/docs/Pager'
 import Footer from '../../../components/site/Footer'
@@ -31,6 +33,7 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
         <div className="min-w-0 flex-1 px-5 pt-8 pb-16 sm:px-8 lg:px-12">
           <div className="mx-auto max-w-3xl">
             <Breadcrumb currentPath={currentPath} locale={LOCALE} />
+            <AgentPrompt {...promptProps(currentPath, LOCALE)} />
             <Toc variant="inline" ui={m.ui} />
             <main id="main-content" className="void-md" tabIndex={-1}>
               {children}

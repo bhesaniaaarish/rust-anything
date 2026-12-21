@@ -234,10 +234,12 @@ fn shadow_local(base: &str, taken: &[&str]) -> String {
 
 fn module_functions(m: &Manifest, lib: &str, api: &crate::codegen::PortApi) -> String {
     let mut out = String::new();
-    let mut by_module: Vec<(String, Vec<String>)> = Vec::new();
+    let mut by_module: Vec<(String, Vec<(usize, String)>)> = Vec::new();
     for f in &m.exports {
         let (recv, name) = receiver(f);
         let sig = signature(f);
+        // The signature's lines after the first: copied from the source, so not ours to indent.
+        let sig_continuation = sig.matches('\n').count();
         let args: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
         let port = api.functions.iter().find(|p| p.js_name == f.name);
         let def = if let Some(port) = port.filter(|p| p.has_effects()) {
@@ -283,19 +285,25 @@ fn module_functions(m: &Manifest, lib: &str, api: &crate::codegen::PortApi) -> S
             )
         };
         match by_module.iter_mut().find(|(r, _)| *r == recv) {
-            Some((_, defs)) => defs.push(def),
-            None => by_module.push((recv, vec![def])),
+            Some((_, defs)) => defs.push((sig_continuation, def)),
+            None => by_module.push((recv, vec![(sig_continuation, def)])),
         }
     }
     for (recv, defs) in by_module {
         let mut code = reopen(&recv);
         let _ = writeln!(code, "class << {recv}");
-        for (i, def) in defs.iter().enumerate() {
+        for (i, (continuation, def)) in defs.iter().enumerate() {
             if i > 0 {
                 code.push('\n');
             }
-            for line in def.lines() {
-                let _ = writeln!(code, "  {line}");
+            for (n, line) in def.lines().enumerate() {
+                // A multi-line string default copied from the source keeps its bytes: indenting
+                // its continuation lines would put the spaces into the string.
+                if (1..=*continuation).contains(&n) {
+                    let _ = writeln!(code, "{line}");
+                } else {
+                    let _ = writeln!(code, "  {line}");
+                }
             }
         }
         code.push_str("end\n");
@@ -1327,6 +1335,41 @@ mod tests {
             ),
             "{rs}"
         );
+    }
+
+    #[test]
+    fn a_multiline_string_default_keeps_its_bytes_in_the_wrapper() {
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "lib/text.rb".into(),
+            language: crate::lang::Lang::Ruby,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "text-rs".into(),
+            exports: crate::lang::ruby::exports(
+                "lib/text.rb",
+                "module Text\n  def self.banner(title = \"Title\nUnderline\")\n    title\n  end\nend\n",
+            ),
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        assert_eq!(m.exports.len(), 1, "{:?}", m.exports);
+        let rb = module_functions(&m, "text", &crate::codegen::PortApi::default());
+        // The wrapper indents its own lines, never the continuation line of a copied default.
+        assert!(
+            rb.contains("  def banner(title = \"Title\nUnderline\")\n"),
+            "{rb}"
+        );
+        assert!(!rb.contains("\n  Underline"), "{rb}");
     }
 
     #[test]

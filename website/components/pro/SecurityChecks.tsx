@@ -193,7 +193,7 @@ export default function SecurityChecks() {
                     <summary className="cursor-pointer py-2 font-medium underline-offset-4 hover:underline">View agent prompt</summary>
                     <p className="pt-2 font-mono text-xs leading-relaxed text-muted [overflow-wrap:anywhere]">{securityPrompt(id)}</p>
                   </details>
-                  <CopyButton text={securityPrompt(id)} label="Copy prompt" />
+                  <CopyButton prompt text={securityPrompt(id)} label="Copy prompt" />
                 </div>
               </article>
             )

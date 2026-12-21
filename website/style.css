@@ -187,3 +187,11 @@ body {
 #security:has(#demo-log-redaction:checked) #result-log-redaction,
 #security:has(#demo-audit-trail:checked) #result-audit-trail,
 #security:has(#demo-release-integrity:checked) #result-release-integrity { display: block; }
+
+/* Follow the site's explicit theme, even when it differs from the OS. */
+[data-theme='dark'] img[src='/brand/rustify-assess-light.png'] {
+  content: url('/brand/rustify-assess-dark.png');
+}
+[data-theme='dark'] img[src='/brand/rustify-cli-light.png'] {
+  content: url('/brand/rustify-cli-dark.png');
+}

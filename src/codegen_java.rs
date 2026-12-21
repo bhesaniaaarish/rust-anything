@@ -838,7 +838,8 @@ fn imports_of(m: &Manifest) -> String {
                 "OptionalLong",
                 "OptionalDouble",
             ] {
-                if t.split(|c: char| !c.is_alphanumeric()).any(|w| w == name)
+                if t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                    .any(|w| w == name)
                     && !names.contains(&name)
                 {
                     names.push(name);
@@ -3272,5 +3273,37 @@ public class Parser {
                 .contains("java.util.Objects.toString(((Throwable) actual).getMessage(), \"\")));"),
             "{shadow}"
         );
+    }
+
+    #[test]
+    fn imports_of_keeps_underscore_and_dollar_in_identifiers() {
+        let make = |src: &str| Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "acme/Foo.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "foo-rs".into(),
+            exports: crate::lang::java::exports("acme/Foo.java", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let custom = make(
+            "package acme;\npublic class Foo {\n    public static My_List f(Foo$Set s, Custom_Optional o) { return null; }\n}\n",
+        );
+        assert_eq!(imports_of(&custom), "");
+        let list_of_custom = make(
+            "package acme;\npublic class Foo {\n    public static List<My_Set> f() { return null; }\n}\n",
+        );
+        assert_eq!(imports_of(&list_of_custom), "import java.util.List;\n\n");
     }
 }

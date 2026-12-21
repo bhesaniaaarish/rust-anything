@@ -4,7 +4,7 @@
 //!
 //! | Module | JS it reproduces |
 //! | --- | --- |
-//! | [`jsre`] | `RegExp` without the `u` and `v` flags: V8's parser, errors and messages, backtracking, case folding, `lastIndex`, and the `String.prototype` methods that take a regex |
+//! | [`jsre`] | `RegExp` without the `v` flag: V8's parser, errors and messages, backtracking, case folding, `lastIndex`, and the `String.prototype` methods that take a regex |
 //! | [`regexp`] | a shared, cached `RegExp` object over [`jsre`], as a port holds one |
 //! | [`string`] | strings as UTF-16 code units: `slice`, `indexOf`, `padStart`, `repeat`, `split`, `trim`, `toLowerCase`, `replace` with a string pattern and `GetSubstitution` |
 //! | [`number`] | `String(n)`, `Number(s)`, `BigInt(s)`, number and BigInt comparison |

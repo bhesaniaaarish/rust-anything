@@ -5,17 +5,17 @@ description: "Port a function, CLI or HTTP server to Rust and replay recorded ca
 
 # Rustify
 
-[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0)
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0)
 
 Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a command. You can prepare a task for review or let your coding tool write Rust in a copy of the project.
 
 ## Whole app migration
 
-[Rustify 0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0) includes whole CLI and HTTP server migration alongside Function mode.
+[Rustify 0.4.0](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0) includes whole CLI and HTTP server migration alongside Function mode.
 
-![Rustify migrating a Python CLI and matching 12 recorded cases](/brand/rustify-cli.gif){width=1120 height=844}
+![Rustify showing 11 matching CLI cases and remaining coverage gaps](/brand/rustify-cli-light.png){width=1180 height=806}
 
-The demo uses a deterministic local adapter. Playback timing is edited.
+The screenshot uses sample data. [Watch a separate 12-case CLI replay](/brand/rustify-cli.gif) with a deterministic local adapter and edited playback timing.
 
 1. Choose **Whole CLI app** or **HTTP server** and a trusted Git project. Rustify clones the latest commit. Make sure the command works in a fresh clone without an install step.
 2. Enter the entry point, such as `python3 main.py` or `python3 server.py`. The HTTP server must listen on the port specified by the `PORT` environment variable.
@@ -51,9 +51,9 @@ Use disposable data. Clones are not security sandboxes. The original command run
 
 ## Assess a project
 
-![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](/brand/rustify-assess.gif){width=900 height=946}
+![Rustify showing a Pro assessment for a sample Python project](/brand/rustify-assess-light.png){width=1180 height=1240}
 
-The frames are rendered from Rustify's own views with sample data.
+[Watch the assessment walkthrough](/brand/rustify-assess.gif) with sample data.
 
 1. Open **Assess** (⌘5) and choose a trusted project folder.
 2. Enter the command that runs a realistic workload, such as `python3 bench.py`, and a target speedup, such as 1.3.
@@ -85,9 +85,11 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 ## Install on Mac
 
-[Download Rustify 0.3.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/Rustify-0.3.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/SHA256SUMS), unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
+[Download Rustify 0.4.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/Rustify-0.4.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/SHA256SUMS), unzip it and move Rustify.app into Applications.
 
-The app includes Rust Anything 6.2.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
+**Rustify 0.4.0 is ad hoc signed.** It has no Apple Developer ID signature or notarization. macOS may block it. If you need a notarized build, wait for a future release.
+
+The app includes Rust Anything 6.3.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
 ## Try a function
 
@@ -131,7 +133,9 @@ The replay exits with status `0` and reports `3/3 cases match`. To see a failure
 
 Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is made. Use Task only for Gemini or Antigravity. Read the task and remove any private material before sharing it.
 
-Open **Settings** to choose Mona Sans, System sans or IBM Plex Mono and a base size of 14, 16, 18 or 20 px. Changes apply immediately. Rustify saves the font and size in `rustify/display.json` under your user configuration directory. Commands and logs keep their fixed-width font and scale with your chosen size. **Reset font** restores Mona Sans at 16 px.
+Choose **Settings → Display → Appearance** to follow the system theme or select Light or Dark. Rustify saves the choice on this Mac.
+
+Open **Settings → Display** to choose Mona Sans, System sans or IBM Plex Mono and a base size of 14, 16, 18, 20 or 24 px. Changes apply immediately. Rustify saves the font and size in `rustify/display.json` under your user configuration directory. Commands and logs keep their fixed-width font and scale with your chosen size. **Reset font** restores Mona Sans at 16 px.
 
 You can also show or hide the workflow stages and live log for this session. The tool list checks for files on PATH. It does not verify sign-in or run commands.
 

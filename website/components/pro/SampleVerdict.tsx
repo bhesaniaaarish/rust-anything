@@ -35,6 +35,10 @@ export default function SampleVerdict() {
           How to estimate cost and speedup
         </a>
       </p>
+      <div className="mt-5 flex flex-wrap items-center gap-4 text-sm font-semibold">
+        <a href="#pricing" className="rounded-md bg-fg px-4 py-3 text-bg hover:underline">Compare Pro plans</a>
+        <a href="#speed-budget" className="underline underline-offset-4 hover:text-rust">Check your speed target for free</a>
+      </div>
     </figure>
   )
 }

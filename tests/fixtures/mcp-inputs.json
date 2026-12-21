@@ -711,6 +711,9 @@
       "accept_smaller_recording": {
         "type": "boolean"
       },
+      "build": {
+        "type": "string"
+      },
       "crate": {
         "type": "string"
       },
@@ -872,6 +875,18 @@
       "evidence": {
         "type": "boolean"
       },
+      "exclude": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "include": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "lang": {
         "enum": [
           "ts",
@@ -887,6 +902,12 @@
           "swift"
         ],
         "type": "string"
+      },
+      "package": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "repo": {
         "type": "string"

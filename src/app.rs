@@ -2236,7 +2236,12 @@ where
     (out, dropped)
 }
 
-fn trap_cases(bases: &[Case]) -> (Vec<Case>, usize) {
+/// The traps for `bases`, at most [`MAX_TRAPS`]. Traps whose key is in `recorded` (the traps the
+/// last recording kept, in the order it named them) are kept first and in that order, so
+/// recording again with more inputs fills only the room left instead of swapping out cases that
+/// were recorded and passing (#2802). Names are assigned from the new order, so a kept trap
+/// can get another name if an earlier trap is no longer kept.
+fn trap_cases(bases: &[Case], recorded: &[String]) -> (Vec<Case>, usize) {
     let mut per_base = Vec::with_capacity(bases.len());
     for base in bases {
         let mut slots: Vec<Vec<Case>> = Vec::new();
@@ -2289,8 +2294,52 @@ fn trap_cases(bases: &[Case]) -> (Vec<Case>, usize) {
         }
         per_base.push(interleave(slots));
     }
+    let wanted: BTreeSet<&String> = recorded.iter().collect();
+    let mut found: BTreeMap<String, Case> = BTreeMap::new();
+    for traps in &mut per_base {
+        traps.retain(|trap| {
+            let key = trap.key();
+            if wanted.contains(&key) {
+                found.entry(key).or_insert_with(|| trap.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let kept_before: Vec<Case> = recorded.iter().filter_map(|k| found.remove(k)).collect();
     let existing: BTreeSet<_> = bases.iter().map(Case::key).collect();
-    spread_traps(per_base, Vec::new(), &existing, Case::key, MAX_TRAPS)
+    spread_traps(per_base, kept_before, &existing, Case::key, MAX_TRAPS)
+}
+
+/// The keys of the trap cases already in `dir`, the cases folder a new recording replaces, in the
+/// order of their case numbers (`trap-001-...`). A case that cannot be read is left out: it is then
+/// treated like any new trap.
+fn recorded_trap_keys(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut traps: Vec<(u64, String, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
+        .filter_map(|p| {
+            let name = p.file_stem()?.to_str()?.to_string();
+            let number = name
+                .strip_prefix("trap-")?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()?;
+            Some((number, name, p))
+        })
+        .collect();
+    traps.sort();
+    traps
+        .into_iter()
+        .filter_map(|(_, _, p)| load_spec(dir, &p).ok())
+        .map(|spec| spec.case.key())
+        .collect()
 }
 
 pub(crate) fn slug(text: &str) -> String {
@@ -3547,7 +3596,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     }
     let mut traps_dropped = 0usize;
     if opts.traps {
-        let (traps, dropped) = trap_cases(&bases);
+        let (traps, dropped) = trap_cases(&bases, &recorded_trap_keys(&cases_dir(&repo)));
         traps_dropped = dropped;
         for case in traps {
             if push("trap", counts[2] + 1, None, case).is_ok() {
@@ -3839,6 +3888,8 @@ pub(crate) const SECRET_NAME_PARTS: [&str; 8] = [
 /// is in what would be written for the case. Names only, never values.
 fn leaked_secrets(case: &Case, rec: &Recorded) -> Vec<String> {
     let mut texts: Vec<Vec<u8>> = vec![rec.stdout.clone(), rec.stderr.clone()];
+    // Input fixtures are written under <case>.in and committed with the recording too.
+    texts.extend(case.files.values().cloned());
     texts.extend(rec.effects.clone());
     texts.extend(rec.written.values().cloned());
     texts.extend(case.stdin.clone());
@@ -4740,6 +4791,69 @@ fn locate_in_text(
             ..At::new("lines added")
         }),
     }
+}
+
+/// Where the crate of a port translated by hand keeps the build of its last full `app replay
+/// --build` that passed, for `gate` to replay when it is given no `--build`. Under the crate's
+/// `.rust-anything/`, as `gate` keeps its last result: the command may name a local path.
+pub const PASSING_BUILD: &str = ".rust-anything/app-replay-build.json";
+
+/// A full `app replay --build` that passed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PassingBuild {
+    /// The command line as `--build` gave it.
+    pub build: String,
+    pub passed: usize,
+    pub total: usize,
+    pub at: String,
+}
+
+/// The crate at `rust/` of a port translated by hand and checked against the app's recorded
+/// cases: `rust/Cargo.toml` next to `rust/app-cases`, with no `rust-anything.json` from `bridge`
+/// in it and no front door at `rust/app`.
+pub fn port_crate(repo: &Path) -> Option<PathBuf> {
+    let repo = std::path::absolute(repo).ok()?;
+    let krate = repo.join("rust");
+    let cases = cases_dir(&repo);
+    (cases == krate.join("app-cases")
+        && cases.is_dir()
+        && krate.join("Cargo.toml").is_file()
+        && krate
+            .join(crate::bridge::MANIFEST)
+            .symlink_metadata()
+            .is_err()
+        && repo
+            .join(crate::front_door::APP_DIR)
+            .join(crate::front_door::STATE_FILE)
+            .symlink_metadata()
+            .is_err())
+    .then_some(krate)
+}
+
+/// Saves the build of a full replay that passed every case, when the repository is a port
+/// translated by hand ([`port_crate`]). Where it was saved.
+pub fn save_passing_build(opts: &ReplayOptions, outcome: &ReplayOutcome) -> Option<PathBuf> {
+    let build = opts.build?;
+    if opts.case.is_some()
+        || outcome.selection.is_some()
+        || !outcome.failures.is_empty()
+        || outcome.total == 0
+    {
+        return None;
+    }
+    let krate = port_crate(opts.repo)?;
+    let saved = PassingBuild {
+        build: build.to_string(),
+        passed: outcome.passed,
+        total: outcome.total,
+        at: crate::state::now(),
+    };
+    crate::state::save_result(&krate, PASSING_BUILD, &saved).then(|| krate.join(PASSING_BUILD))
+}
+
+/// The build [`save_passing_build`] saved for the crate `crate_dir`.
+pub fn passing_build(crate_dir: &Path) -> Option<PassingBuild> {
+    crate::state::load(crate_dir, PASSING_BUILD)
 }
 
 pub struct ReplayOptions<'a> {
@@ -5810,6 +5924,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn app_record_refuses_secrets_in_input_fixture_files() {
+        let secret = "app-record-fixture-secret-123";
+        let mut case = Case::new(Vec::new());
+        case.env.insert("API_TOKEN".to_string(), secret.to_string());
+        case.files.insert(
+            PathBuf::from("config.json"),
+            format!(r#"{{"token":"{secret}"}}"#).into_bytes(),
+        );
+        let recorded = Recorded {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            effects: None,
+            status: Status::Code(0),
+            written: BTreeMap::new(),
+            removed: Vec::new(),
+            binary: false,
+            noise: Vec::new(),
+            across: Vec::new(),
+            unstable: false,
+        };
+
+        assert_eq!(leaked_secrets(&case, &recorded), vec!["API_TOKEN"]);
+    }
 
     #[test]
     fn replay_only_suggests_build_when_recorded_cases_exist() {
@@ -7655,7 +7794,7 @@ mod tests {
     fn json_traps_distinguish_missing_null_false_and_zero() {
         let mut base = Case::new(Vec::new());
         base.stdin = Some(b"{}".to_vec());
-        let (traps, dropped) = trap_cases(&[base]);
+        let (traps, dropped) = trap_cases(&[base], &[]);
         assert_eq!(dropped, 0);
         let values: Vec<_> = traps
             .iter()
@@ -7673,7 +7812,7 @@ mod tests {
     fn traps_keep_the_shape_of_the_case() {
         let mut base = Case::new(vec!["div".into(), "7".into(), "2".into()]);
         base.stdin = Some(b"{\"a\":1}".to_vec());
-        let (traps, dropped) = trap_cases(&[base]);
+        let (traps, dropped) = trap_cases(&[base], &[]);
         assert_eq!(dropped, 0);
         assert!(traps.iter().all(|c| c.args[0] == "div"));
         assert!(traps.iter().any(|c| c.args == ["div", "-7", "2"]));
@@ -7683,9 +7822,43 @@ mod tests {
                 .iter()
                 .any(|c| c.stdin.as_deref() == Some(JSON_TRAPS[0].as_bytes()))
         );
-        let (text, dropped_text) = trap_cases(&[Case::new(vec!["upper".into(), "hi".into()])]);
+        let (text, dropped_text) = trap_cases(&[Case::new(vec!["upper".into(), "hi".into()])], &[]);
         assert_eq!(dropped_text, 0);
         assert!(text.iter().any(|c| c.args[1] == "👍🏽 thumbs"));
+    }
+
+    #[test]
+    fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
+        // #2802: a first recording leaves room under the cap; recording again with more inputs
+        // must fill only that room, not swap out traps that were recorded (and passing) before.
+        let bases = |n: usize| -> Vec<Case> {
+            (0..n)
+                .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
+                .collect()
+        };
+        let (first, first_dropped) = trap_cases(&bases(12), &[]);
+        assert_eq!(first_dropped, 0);
+        assert!(first.len() < MAX_TRAPS, "{}", first.len());
+        let recorded: Vec<String> = first.iter().map(Case::key).collect();
+
+        let (again, dropped) = trap_cases(&bases(40), &recorded);
+        assert_eq!(again.len(), MAX_TRAPS);
+        assert!(dropped > 0);
+        let kept: BTreeSet<String> = again.iter().map(Case::key).collect();
+        let lost = recorded.iter().filter(|k| !kept.contains(*k)).count();
+        assert_eq!(
+            lost,
+            0,
+            "{lost} of {} recorded traps dropped",
+            recorded.len()
+        );
+        // The room left goes to the new commands, spread across them.
+        let new = again
+            .iter()
+            .filter(|c| c.args[0].as_str() >= "cmd12")
+            .count();
+        assert_eq!(new, MAX_TRAPS - first.len());
+        assert!(again.iter().any(|c| c.args[0] == "cmd39"));
     }
 
     #[test]
@@ -7694,11 +7867,11 @@ mod tests {
         let mut bases: Vec<Case> = (0..40)
             .map(|i| Case::new(vec![format!("cmd{i:02}"), "7".into(), "hi".into()]))
             .collect();
-        let (unique_traps, unique_dropped) = trap_cases(&bases);
+        let (unique_traps, unique_dropped) = trap_cases(&bases, &[]);
         // Adding a duplicate base whose traps all collide must not change the kept traps or
         // inflate `dropped`.
         bases.push(bases[0].clone());
-        let (traps, dropped) = trap_cases(&bases);
+        let (traps, dropped) = trap_cases(&bases, &[]);
 
         assert_eq!(unique_traps.len(), MAX_TRAPS);
         assert!(unique_dropped > 0);
@@ -7721,7 +7894,7 @@ mod tests {
             .map(|i| Case::new(vec!["dup".into(), i.to_string()]))
             .collect();
         dup_bases.push(Case::new(vec!["tail".into(), "hello".into()]));
-        let (dup_traps, dup_dropped) = trap_cases(&dup_bases);
+        let (dup_traps, dup_dropped) = trap_cases(&dup_bases, &[]);
         assert_eq!(dup_dropped, 0);
         assert!(dup_traps.iter().any(|c| c.args[0] == "tail"));
         let keys: BTreeSet<_> = dup_traps.iter().map(Case::key).collect();

@@ -781,10 +781,11 @@ enum Cmd {
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
             "accept_known_failures", "accept_missing_baseline", "summary_file",
-            "base", "accept_trust_changes"
+            "base", "accept_trust_changes", "build"
         ])]
         junit_from: Option<PathBuf>,
-        /// Crate folder made by `bridge`.
+        /// Crate folder made by `bridge`. For a port translated by hand and checked with `app
+        /// replay`: its `rust/` folder, or the repository above it.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
         /// Print the machine-readable report as JSON.
@@ -837,6 +838,11 @@ enum Cmd {
         #[arg(long, value_name = "SHA256", requires = "base",
               value_parser = rust_anything::guard::parse_digest)]
         accept_trust_changes: Vec<String>,
+        /// A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases):
+        /// the command line that runs its build, replayed against the cases as `app replay
+        /// --build` does. Defaults to the build of the last full `app replay --build` that passed.
+        #[arg(long, value_name = "COMMAND", conflicts_with = "history")]
+        build: Option<String>,
         /// Print the passing, known-failing and failing counts of the last gate runs
         /// (.rust-anything/progress.jsonl) instead of running the gate.
         #[arg(long, conflicts_with = "json_events")]
@@ -1019,6 +1025,22 @@ enum Cmd {
         /// or extensionless) and the commands and flags no detector can see.
         #[arg(long, value_enum)]
         lang: Option<rust_anything::lang::Lang>,
+        /// List only what this package offers (its name or folder); repeat for more. Without
+        /// `--package` or `--include`, the ledger covers what `analyze` plans: the published
+        /// code, leaving out packages marked `"private": true`, files no published entry imports,
+        /// demo, docs and example folders and tool configs. rust/obligations-source.toml holds the
+        /// same scope (`package`, `include`, `exclude`) for `--check`, `waive`, `attest`, `app
+        /// record` and `app lift`; these options replace it here, and with `--check` they must
+        /// match it.
+        #[arg(long, value_name = "NAME")]
+        package: Vec<String>,
+        /// List only what files matching this gitignore-style pattern offer; repeat for more.
+        /// `--include '**'` lists everything.
+        #[arg(long, value_name = "GLOB")]
+        include: Vec<String>,
+        /// Leave out files matching this gitignore-style pattern; repeat for more.
+        #[arg(long, value_name = "GLOB")]
+        exclude: Vec<String>,
         /// Write the ledger to rust/OBLIGATIONS.json in the repository instead of printing it.
         #[arg(long, conflicts_with = "json")]
         write: bool,
@@ -1793,7 +1815,7 @@ fn recorded_summary(
 const STACK_SIZE: usize = 8 << 20;
 
 fn record_again(command: Cmd) -> Result<(Cmd, Vec<String>)> {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw = command_line();
     let Cmd::Record {
         again: true,
         crate_dir,
@@ -1883,7 +1905,7 @@ fn shell_line(args: &[String]) -> String {
 /// Under `--json`, or on a subcommand that always prints JSON (`result`), a failure is JSON on
 /// stdout too, so a tool reading the output never has to parse a sentence from stderr.
 fn wants_json() -> bool {
-    let mut args = std::env::args().skip(1).take_while(|a| a != "--");
+    let mut args = command_line().into_iter().take_while(|a| a != "--");
     let first = args.next();
     first.as_deref() == Some("result")
         || matches!(first.as_deref(), Some("--json" | "--json-events"))
@@ -1933,8 +1955,26 @@ fn version_json() -> String {
     .to_string()
 }
 
+/// The arguments after the program name. A byte that is not UTF-8 (legal in a Linux path) is
+/// replaced, where `std::env::args` would panic before clap sees the line: clap reads the
+/// arguments itself, as `OsString`s.
+fn command_line() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Whether every argument is UTF-8 text, so that `command_line` gave it back unchanged. The
+/// program's own path is not an argument, as in `command_line`.
+fn command_line_is_text() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .all(|arg| arg.to_str().is_some())
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = command_line();
     if args.len() == 2
         && args
             .iter()
@@ -2279,7 +2319,21 @@ fn run() -> Result<ExitCode> {
                     return Err(settings.put_back_after(error));
                 }
             };
-            if let Err(e) = std::env::current_dir()
+            // A path that is not UTF-8 (`--inputs`, a `PathBuf`) would be saved with U+FFFD in
+            // place of its bytes, and `--again` would read another file: save nothing instead.
+            if !command_line_is_text() {
+                // An earlier recording's flags may still be there (`--module` keeps the
+                // fingerprint, and with it the file, from being written again).
+                let forgot = rust_anything::recording::forget_invocation(&crate_dir);
+                eprintln!(
+                    "warning: an argument is not UTF-8 text, so the flags of this recording are not \
+                     saved and `record --again` will not find them{}",
+                    forgot
+                        .err()
+                        .map(|e| format!(" (and the earlier flags could not be removed: {e:#})"))
+                        .unwrap_or_default()
+                );
+            } else if let Err(e) = std::env::current_dir()
                 .map_err(anyhow::Error::from)
                 .and_then(|cwd| {
                     rust_anything::recording::save_invocation(&crate_dir, &invocation, &cwd)
@@ -3601,6 +3655,7 @@ fn run() -> Result<ExitCode> {
             summary_file,
             base,
             accept_trust_changes,
+            build,
             history,
         } => {
             if let Some(path) = junit_from {
@@ -3634,6 +3689,7 @@ fn run() -> Result<ExitCode> {
                     held_out_seed,
                     accept_known_failures,
                     accept_missing_baseline,
+                    build,
                     trust: rust_anything::guard::Trust {
                         base,
                         accepted: accept_trust_changes,
@@ -3653,7 +3709,7 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_raw!("{}", gate::text(&outcome));
-                if !outcome.passed {
+                if !outcome.passed && outcome.app_port.is_none() {
                     say!(
                         "Inspect saved evidence with rust-anything next {}",
                         app::cli_path(&crate_dir)
@@ -3845,8 +3901,42 @@ fn run() -> Result<ExitCode> {
             json,
             lang,
             detail,
+            package,
+            include,
+            exclude,
             ..
         } => {
+            if !(package.is_empty() && include.is_empty() && exclude.is_empty()) {
+                let root = rust_anything::walk::resolve_root(&repo)?;
+                let declared = rust_anything::obligations::source::read(&root)?;
+                let same = |given: &[String], held: &[String]| {
+                    let given: std::collections::BTreeSet<&str> =
+                        given.iter().map(|s| s.trim()).collect();
+                    given == held.iter().map(String::as_str).collect()
+                };
+                if !(same(&package, &declared.packages)
+                    && same(&include, &declared.include)
+                    && same(&exclude, &declared.exclude))
+                {
+                    let lines: Vec<String> = [
+                        ("package", &package),
+                        ("include", &include),
+                        ("exclude", &exclude),
+                    ]
+                    .iter()
+                    .filter(|(_, values)| !values.is_empty())
+                    .map(|(key, values)| format!("`{key} = {}`", toml_strings(values)))
+                    .collect();
+                    anyhow::bail!(
+                        "`--check` reads the scope from {file}, as `app lift` does: write {lines} \
+                         there, with no other `package`, `include` or `exclude`, then run \
+                         `rust-anything obligations {repo} --check` again",
+                        repo = rust_anything::app::cli_path(&repo),
+                        file = rust_anything::obligations::source::SOURCE_FILE,
+                        lines = lines.join(" and "),
+                    );
+                }
+            }
             if let Some(lang) = lang {
                 let root = rust_anything::walk::resolve_root(&repo)?;
                 let declared = rust_anything::obligations::source::read(&root)?;
@@ -3892,6 +3982,9 @@ fn run() -> Result<ExitCode> {
             evidence,
             check: false,
             detail,
+            package,
+            include,
+            exclude,
         } => {
             let deliver = |value: serde_json::Value| {
                 rust_anything::delivery::deliver(
@@ -3901,7 +3994,12 @@ fn run() -> Result<ExitCode> {
                     &rust_anything::delivery::Budget::from_env(),
                 )
             };
-            let ledger = rust_anything::obligations::ledger(&repo, lang)?;
+            let ledger = if package.is_empty() && include.is_empty() && exclude.is_empty() {
+                rust_anything::obligations::ledger(&repo, lang)?
+            } else {
+                let scope = analyze::Scope::for_plan(package, include, exclude, false);
+                rust_anything::obligations::ledger_in(&repo, lang, &scope)?
+            };
             if evidence {
                 let found = rust_anything::obligations::evidence::evidence(&repo, &ledger)?;
                 if write {
@@ -4257,10 +4355,17 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             } else {
                 app::replay(&opts)?
             };
+            let saved = app::save_passing_build(&opts, &outcome);
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_replay(&outcome);
+                if let Some(saved) = saved {
+                    say!(
+                        "Saved this build for `rust-anything gate` without --build: {}",
+                        saved.display()
+                    );
+                }
             }
             if !outcome.failures.is_empty() {
                 return Ok(ExitCode::FAILURE);
@@ -4799,6 +4904,14 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
 
 /// A path argument made absolute: the tools run compilers and cargo from scratch folders, where
 /// a relative crate path points nowhere.
+fn toml_strings(values: &[String]) -> String {
+    let quoted: Vec<String> = values
+        .iter()
+        .map(|v| serde_json::Value::String(v.trim().to_string()).to_string())
+        .collect();
+    format!("[{}]", quoted.join(", "))
+}
+
 fn parse_match(arg: &str) -> Result<(String, serde_json::Value), String> {
     rust_anything::delivery::parse_match(arg).map_err(|e| e.to_string())
 }

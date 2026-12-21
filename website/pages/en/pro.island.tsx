@@ -1,3 +1,4 @@
+import SpeedBudget from '../../components/pro/SpeedBudget' with { island: 'load' }
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
@@ -26,22 +27,37 @@ export default function Pro() {
       </header>
       <div className="px-5 pt-7 pb-16 sm:px-8 sm:pt-12">
         <main id="main-content" className="mx-auto max-w-6xl outline-none" tabIndex={-1}>
-          <h1 className="max-w-5xl font-display text-[clamp(1.875rem,4vw,3.25rem)] leading-[1.08] font-semibold tracking-tight text-balance">
-            Catch behavior changes in a Rust rewrite
-          </h1>
-          <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
-            Know the <a href="#worth-it" className={link}>likely speedup and token cost</a> before you start. Then work with{' '}
-            <a href="#skills" className={link}>{proSkills.length} migration skills</a> and{' '}
-            <a href="#security" className={link}>{securityChecks.length} local security checks</a>.
-          </p>
+          <div className="mb-7 grid items-center gap-5 lg:grid-cols-[1.4fr_1fr] lg:gap-10">
+            <div>
+              <h1 className="font-display text-[clamp(1.875rem,3.4vw,3rem)] leading-[1.08] font-semibold tracking-tight text-balance">
+                Which function is worth porting to Rust?
+              </h1>
+              <p className="mt-3 max-w-xl leading-relaxed text-muted">
+                Profile locally for free. Rust Anything Pro uses recorded ports to estimate speedups and token costs.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm font-semibold">
+                <a href="#sample-answer" className="rounded-md bg-fg px-4 py-3 text-bg hover:underline">View sample</a>
+                <a href="/docs/concepts/worth-it" className={link}>Measure for free</a>
+              </div>
+            </div>
+            <div className="rounded-xl border border-line bg-card p-4 sm:p-5">
+              <p className="text-sm font-semibold">Python sample · 62% in one function</p>
+              <dl className="my-3 flex gap-6 border-y border-line py-3 text-sm text-muted">
+                <div><dt>Free CLI ceiling</dt><dd className="font-display text-xl font-semibold text-fg sm:text-2xl">2.63×</dd></div>
+                <div><dt>Pro estimate</dt><dd className="font-display text-xl font-semibold text-rust sm:text-2xl">1.35–2.28×</dd></div>
+              </dl>
+              <p className="text-sm leading-snug text-muted">A 2× goal falls inside the estimate. Benchmark this function first.</p>
+            </div>
+          </div>
           <Pricing />
-          <section id="worth-it" aria-labelledby="worth-it-title" className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.15fr] lg:gap-14">
+          <SpeedBudget />
+          <section id="worth-it" aria-labelledby="worth-it-title" className="mt-12 grid scroll-mt-24 items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.15fr] lg:gap-14">
             <div>
               <h2 id="worth-it-title" className="max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl">
-                Is Rust worth it for your project?
+                Got a “worth a closer look” verdict?
               </h2>
               <p className="mt-4 max-w-xl text-base leading-relaxed text-muted">
-                Run your real workload once. Pro turns the measurement into a verdict: keep the original, port these units, or not enough evidence yet.
+                Check which function could meet your target. <a className={link} href="#sample-answer">Compare the free and Pro answers</a> for one Python job. If the free CLI says to keep the original, stop there.
               </p>
               <ul className="mt-5 max-w-xl space-y-2.5 text-[15px] leading-relaxed">
                 <li><span className="font-medium text-fg">A realistic speedup range</span> <span className="text-muted">for each plan, below the measured ceiling, from recorded ports in your language.</span></li>
@@ -50,7 +66,10 @@ export default function Pro() {
                 <li><span className="font-medium text-fg">Names stay local.</span> <span className="text-muted">Only refs like u1, numbers and public package names are sent.</span></li>
               </ul>
               <p className="mt-5 max-w-xl text-[15px] leading-relaxed text-muted">
-                Start free: <code className="rounded bg-card px-1.5 py-0.5 text-[13px] text-fg">rust-anything worth-it . -- python3 bench.py</code> tells you when to keep the original.
+                Start free with <code className="rounded bg-card px-1.5 py-0.5 text-[13px] text-fg">rust-anything worth-it . -- python3 bench.py</code>. Replace the command after <code>--</code> with your workload.
+              </p>
+              <p className="mt-3 leading-relaxed text-muted">
+                The Pro estimate uses anonymous references, sizes, runtime shares and public package names. Code, file names and function names stay local. Review the request before sending it. Some languages have too few recorded ports for an estimate.
               </p>
               <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
                 <a href="/docs/concepts/worth-it" className={link}>How the verdict works</a>
@@ -59,17 +78,20 @@ export default function Pro() {
             </div>
             <figure>
               <img
-                src="/brand/rustify-assess.gif"
-                width={900}
-                height={946}
+                src="/brand/rustify-assess-light.png"
+                width={1180}
+                height={1240}
                 loading="lazy"
-                alt="Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app"
+                alt="Rustify showing a Pro assessment for a sample Python project"
                 className="w-full rounded-lg border border-line"
               />
-              <figcaption className="mt-2 text-sm text-muted">Rustify's Assess page, rendered with sample data.</figcaption>
+              <figcaption className="mt-2 text-sm text-muted">Rustify’s Assess page with sample data. <a className={link} href="/brand/rustify-assess.gif">Watch the walkthrough</a></figcaption>
             </figure>
             <SampleVerdict />
           </section>
+          <p className="mt-6 text-muted">
+            Pro also includes <a href="#skills" className={link}>{proSkills.length} migration skills</a> and <a href="#security" className={link}>{securityChecks.length} local security checks</a>.
+          </p>
           <SecurityChecks />
           <div className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.1fr] lg:gap-14">
             <div>
@@ -127,30 +149,32 @@ export default function Pro() {
                   . Leave out your license key.
                 </p>
               </section>
-              <details id="sell" className="group border-t border-line pt-5">
-                <summary className="flex cursor-pointer justify-between py-2 font-medium text-fg">
-                  Interested in selling skills?{' '}
-                  <span aria-hidden="true" className="group-open:rotate-45">
-                    +
-                  </span>
-                </summary>
-                <p className="mb-4 text-sm">Join the free seller waitlist for an email when submissions open.</p>
-                <noscript>
-                  To join, email{' '}
-                  <a className={link} href="mailto:hello@rustanything.ai?subject=Seller%20waitlist">
-                    hello@rustanything.ai
-                  </a>
-                  .
-                </noscript>
-                <WaitlistForm
-                  list="seller"
-                  noteLabel="What do your skills do?"
-                  notePlaceholder="Code review for Go, Terraform audits…"
-                  button="Join the seller waitlist"
-                  done="You’re on the seller waitlist. We’ll email you when submissions open."
-                  secondary
-                />
-              </details>
+              <div data-nosnippet="">
+                <details id="sell" className="group border-t border-line pt-5">
+                  <summary className="flex cursor-pointer justify-between py-2 font-medium text-fg">
+                    Interested in selling skills?{' '}
+                    <span aria-hidden="true" className="group-open:rotate-45">
+                      +
+                    </span>
+                  </summary>
+                  <p className="mb-4 text-sm">Join the free seller waitlist for an email when submissions open.</p>
+                  <noscript>
+                    To join, email{' '}
+                    <a className={link} href="mailto:hello@rustanything.ai?subject=Seller%20waitlist">
+                      hello@rustanything.ai
+                    </a>
+                    .
+                  </noscript>
+                  <WaitlistForm
+                    list="seller"
+                    noteLabel="What do your skills do?"
+                    notePlaceholder="Code review for Go, Terraform audits…"
+                    button="Join the seller waitlist"
+                    done="You’re on the seller waitlist. We’ll email you when submissions open."
+                    secondary
+                  />
+                </details>
+              </div>
             </div>
           </div>
         </main>

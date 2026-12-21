@@ -12,7 +12,11 @@ pub(crate) fn path_params(route: &str, path: &str) -> HashMap<String, String> {
         if let Some(name) = name.strip_prefix('*') {
             let rest: Vec<&str> = std::iter::once(segment).chain(segments.by_ref()).collect();
             let rest = rest.join("/");
-            out.insert(name.to_string(), decode(rest.strip_prefix(&prefix).unwrap_or(&rest)));
+            let value = rest
+                .strip_prefix(&prefix)
+                .and_then(|v| v.strip_suffix(&suffix))
+                .unwrap_or(&rest);
+            out.insert(name.to_string(), decode(value));
             break;
         }
         let value = segment

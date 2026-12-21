@@ -921,6 +921,26 @@
   gap: 12px;
   margin-top: 32px;
 }
+.home .btn.pro-plans {
+  border-color: #e0763f;
+  color: #ffa674;
+}
+.home .btn.pro-plans:hover {
+  background: #e0763f20;
+}
+.home .cta-docs {
+  flex-basis: 100%;
+  color: #ccc;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  padding: 10px 0;
+}
+@media (max-width: 540px) {
+  .cta-actions .btn {
+    justify-content: center;
+    width: min(100%, 19rem);
+  }
+}
 .home .btn-light {
   background: #e0763f;
   color: #160a04;
@@ -1895,11 +1915,10 @@
   font-size: 14px;
   color: var(--muted);
 }
-.agent-label svg {
-  flex: none;
-  color: var(--rust);
-}
 .agent-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: none;
   padding: 4px 10px;
   border: 1px solid var(--line);
@@ -2221,4 +2240,24 @@
     width: 100%;
     margin: 0.65rem 0 0.35rem;
   }
+}
+
+[data-theme='light'] .home .cta {
+  background-color: var(--card);
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  color: var(--fg);
+}
+[data-theme='light'] .home .cta :is(.soft, .btn.pro-plans) {
+  color: var(--rust);
+  border-color: var(--rust);
+}
+[data-theme='light'] .home .cta :is(p, .cta-docs) {
+  color: var(--muted);
+}
+[data-theme='light'] .home .btn-light {
+  color: white;
+  background: var(--rust);
+}
+[data-theme='light'] .home .btn-light:hover {
+  background: #903b14;
 }

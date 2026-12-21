@@ -198,7 +198,8 @@ fn load_approvals(dir: &Path) -> Result<Approvals> {
     let Some(text) = read_optional_text(&path)? else {
         return Ok(Approvals::default());
     };
-    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    serde_json::from_str(crate::lang::without_bom(&text))
+        .with_context(|| format!("parsing {}", path.display()))
 }
 
 /// Whether `path` is a symlink whose target is a directory. Symlinks to files remain
@@ -1555,5 +1556,33 @@ fn real() {
         std::fs::write(shared.join("data.txt"), "two").unwrap();
         let second = case_hash(&cases, "hello").unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn approvals_saved_with_a_utf8_bom_still_load() {
+        let root = crate::app::temp_dir("spec-approved-bom").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        approve(&app, &[]).unwrap();
+        let path = app.join(APPROVED);
+        let mut bytes = b"\xef\xbb\xbf".to_vec();
+        bytes.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = load_approvals(&app).unwrap();
+        let again = approve(&app, &["hello".to_string()]).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            loaded.cases.contains_key("hello"),
+            "{:?}",
+            loaded.cases.keys()
+        );
+        assert!(
+            again.unchanged.iter().any(|n| n == "hello"),
+            "the loaded approval's hash must still match, not be approved again: {again:?}"
+        );
+        assert!(
+            !again.approved.iter().any(|s| s.name == "hello"),
+            "{again:?}"
+        );
     }
 }

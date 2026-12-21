@@ -371,8 +371,8 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           </p>
           {locale === 'en' && (
             <p className="ports-next">
-              Is Rust worth it for your project? <a href="/docs/concepts/worth-it">Measure it for free</a>, or see how{' '}
-              <a href="/pro#worth-it">Pro estimates the speedup and token cost</a>.
+              Could one function double your app’s speed? <a href="/pro#speed-budget">Check your target for free</a> or{' '}
+              <a href="/docs/concepts/worth-it">profile your project locally</a>.
             </p>
           )}
 
@@ -528,7 +528,10 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
             <a className="btn btn-light" href={L('/docs/introduction/quick-start')}>
               {messages(locale).hero.cta}
             </a>
-            <a className="btn btn-ghost" href={L('/docs/introduction/what-is-rust-anything')}>
+            <a className="btn btn-ghost pro-plans" href="/pro#pricing">
+              {locale === 'en' ? 'Compare Pro plans' : 'Pro'}
+            </a>
+            <a className="cta-docs" href={L('/docs/introduction/what-is-rust-anything')}>
               {m.ctaDocs}
             </a>
           </div>

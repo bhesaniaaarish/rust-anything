@@ -108,6 +108,8 @@ fn regex_engine_matches_node() {
         &["dense", "1500", "1"],
         &["str", "1500", "1"],
         &["classes", "100", "1"],
+        &["unicode", "1500", "1"],
+        &["udense", "1500", "1"],
     ] {
         let mut argv = vec![gen_js.as_str()];
         argv.extend(args);

@@ -1,5 +1,6 @@
 import { PRO, TEAM_SEAT } from '../../lib/pro'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
+import ShippingReplay from '../../components/landing/ShippingReplay' with { island: 'load' }
 import Hero from '../../components/landing/Hero' with { island: 'load' }
 import InstallBox from '../../components/landing/InstallBox' with { island: 'visible' }
 import Home from '../../components/landing/Home'
@@ -19,7 +20,7 @@ export default function Index() {
       <main id="main-content">
         <Home
           locale={LOCALE}
-          hero={<Hero t={m.hero} locale={LOCALE} />}
+          hero={<><Hero t={m.hero} locale={LOCALE} /><ShippingReplay /></>}
           install={<InstallBox ui={m.ui} agent={[m.home.agentPrompt, m.home.agentRestart]} />}
         />
         <section aria-labelledby="plan-summary" className="mx-auto max-w-5xl px-6 py-12">

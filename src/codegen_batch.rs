@@ -278,7 +278,7 @@ pub(crate) fn default_index(s: &Spec, parallel: bool) -> String {
          pub fn run(&self, {params}) -> Result<Vec<{ret}>, String> {{\n        \
          {use_rayon}self.items.{iter}().map(|{item_var}| {call}).collect::<Vec<_>>().into_iter().collect()\n    }}\n}}\n",
         class = s.class,
-        base = s.class.trim_end_matches("Batch"),
+        base = s.class.strip_suffix("Batch").unwrap_or(&s.class),
         index = s.index,
         item = s.item_ty,
         params = params.join(", "),
@@ -1288,5 +1288,15 @@ mod tests {
         let py = py_rs(&m, &api).unwrap().0;
         assert!(py.contains("pub struct PriceBatch"), "{py}");
         assert!(!py.contains("$priceBatch"), "{py}");
+    }
+
+    #[test]
+    fn batch_function_keeps_trailing_batch_in_index_doc() {
+        let api = crate::codegen::parse_port(
+            "pub fn run_batch(text: String) -> f64 {\n    text.len() as f64\n}\n",
+        );
+        let m = manifest(vec![Batch::parse("runBatch:text").unwrap()]);
+        let js = js_rs(&m, &api).unwrap();
+        assert!(js.contains("RunBatchIndex"), "{js}");
     }
 }

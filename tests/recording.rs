@@ -2162,6 +2162,127 @@ fn record_from_tests_reports_capture_byte_cap_from_env() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
+    use std::os::unix::ffi::OsStrExt;
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "again-non-utf8",
+        &[
+            (
+                "package.json",
+                "{\"name\": \"inv\", \"type\": \"module\"}\n",
+            ),
+            (
+                "inv.ts",
+                "export function inverse(x: number): number {\n  if (x === 0) throw new RangeError('zero')\n  return 1 / x\n}\n",
+            ),
+        ],
+    );
+    let inputs = std::ffi::OsStr::from_bytes(b"inputs\xff.jsonl");
+    std::fs::write(root.join(inputs), "{\"fn\": \"inverse\", \"args\": [0]}\n").unwrap();
+    let crate_dir = root.join("port");
+    let bridged = common::cli()
+        .current_dir(&root)
+        .args(["bridge", ".", "inv.ts", "--out", "port"])
+        .output()
+        .unwrap();
+    assert!(bridged.status.success(), "{bridged:?}");
+    // `--inputs` is a path, so the parser keeps its bytes and the recording reads the file; the
+    // flags would be saved with U+FFFD in their place, and `--again` would read another file.
+    let recorded = common::cli()
+        .current_dir(&root)
+        .args(["record", "port", "--count", "3", "--inputs"])
+        .arg(inputs)
+        .output()
+        .unwrap();
+    let cases = std::fs::read_to_string(crate_dir.join("cases.jsonl")).unwrap_or_default();
+    let saved: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(crate_dir.join(recording::RECORDED_FROM)).unwrap(),
+    )
+    .unwrap();
+    let again = common::cli()
+        .current_dir(&crate_dir)
+        .args(["record", "--again"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(recorded.status.success(), "{recorded:?}");
+    assert!(
+        cases.contains("\"args\":[0]"),
+        "the inputs were read: {cases}"
+    );
+    assert!(stderr.contains("not saved"), "{stderr}");
+    assert!(saved["invocation"].is_null(), "{saved}");
+    assert!(
+        saved["runtime"].is_object(),
+        "the rest of the metadata is saved: {saved}"
+    );
+    assert!(!again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("does not say how the recording was made"),
+        "{again:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn record_run_from_a_path_that_is_not_utf8_still_saves_its_invocation() {
+    use std::os::unix::ffi::OsStrExt;
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "again-exe-non-utf8",
+        &[
+            (
+                "package.json",
+                "{\"name\": \"inv\", \"type\": \"module\"}\n",
+            ),
+            (
+                "inv.ts",
+                "export function inverse(x: number): number {\n  if (x === 0) throw new RangeError('zero')\n  return 1 / x\n}\n",
+            ),
+        ],
+    );
+    // The program's own path is not one of its arguments: a copy of the binary under a name
+    // that is not UTF-8 still saves the flags it was given.
+    let exe = root.join(std::ffi::OsStr::from_bytes(b"rust-anything\xff"));
+    std::fs::copy(env!("CARGO_BIN_EXE_rust-anything"), &exe).unwrap();
+    let run = |args: &[&str]| {
+        // The environment `common::cli` sets up, on the copy.
+        let mut copy = std::process::Command::new(&exe);
+        for (key, value) in common::cli().get_envs() {
+            match value {
+                Some(value) => copy.env(key, value),
+                None => copy.env_remove(key),
+            };
+        }
+        copy.current_dir(&root).args(args).output().unwrap()
+    };
+    let bridged = run(&["bridge", ".", "inv.ts", "--out", "port"]);
+    assert!(bridged.status.success(), "{bridged:?}");
+    let recorded = run(&["record", "port", "--count", "3"]);
+    let saved: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("port").join(recording::RECORDED_FROM))
+            .unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    std::fs::remove_dir_all(&root).unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(recorded.status.success(), "{recorded:?}");
+    assert!(!stderr.contains("not saved"), "{stderr}");
+    assert_eq!(
+        saved["invocation"]["args"],
+        serde_json::json!(["record", "port", "--count", "3"]),
+        "{saved}"
+    );
+}
+
 #[test]
 fn record_saves_its_invocation_and_record_again_repeats_it() {
     if !common::have("node") {

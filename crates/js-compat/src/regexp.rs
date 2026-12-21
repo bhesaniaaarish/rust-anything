@@ -1,4 +1,4 @@
-//! A JS `RegExp` object without the unicode flag: its `lastIndex`, `exec`, `test`, and the
+//! A JS `RegExp` object without the `v` flag: its `lastIndex`, `exec`, `test`, and the
 //! `String.prototype` methods that take one (`match`, `replace`, `replaceAll`).
 //!
 //! The engine is [`jsre`], which parses, matches and reports errors as
@@ -81,7 +81,7 @@ fn js_error(e: jsre::JsError) -> JsError {
     )
 }
 
-/// `new RegExp(source, flags)`, with `flags` already checked to be distinct flags of `gimsy`.
+/// `new RegExp(source, flags)`, with `flags` already checked to be distinct flags of `gimsuy`.
 pub fn new(source: &[u16], flags: &str) -> JsResult<Rx> {
     let k = key(source, flags);
     let made = CACHE.with(|cell| {

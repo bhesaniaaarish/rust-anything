@@ -1,8 +1,11 @@
-//! Character data for non-Unicode-mode regular expressions: the
-//! case-insensitive `Canonicalize` of ECMA-262 (22.2.2.7.3, the non-Unicode
-//! branch), the `\s`, `\w` and line terminator sets, and the identifier
-//! tables used by capture group names.
+//! Character data for regular expressions: the case-insensitive
+//! `Canonicalize` of ECMA-262 (22.2.2.7.3) in both modes, the `\s`, `\w` and
+//! line terminator sets, the identifier tables used by capture group names,
+//! and the property sets of `\p{...}`.
 
+use super::unicode_props::{
+    BINARY, FOLD, FOLD_BY_REP, GENERAL_CATEGORY, SCRIPT, SCRIPT_EXTENSIONS,
+};
 use super::unicode_tables::{CANON_BY_UNIT, CANON_BY_VALUE, ID_CONTINUE, ID_START};
 
 /// `Canonicalize(rer, ch)` for `rer.[[IgnoreCase]] = true` and
@@ -181,6 +184,127 @@ pub(super) fn is_identifier_part(c: u32) -> bool {
     in_table(ID_CONTINUE, c)
 }
 
+/// The largest code point.
+pub(super) const MAX_CP: u32 = 0x10FFFF;
+
+/// Sorts and merges inclusive code point ranges in place.
+pub(super) fn normalize_cps(ranges: &mut Vec<(u32, u32)>) {
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for &(lo, hi) in ranges.iter() {
+        if let Some(last) = out.last_mut()
+            && lo <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(hi);
+            continue;
+        }
+        out.push((lo, hi));
+    }
+    *ranges = out;
+}
+
+/// The complement of sorted, merged code point ranges within
+/// `0..=0x10FFFF`.
+pub(super) fn negate_cps(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::with_capacity(ranges.len() + 1);
+    let mut next: u32 = 0;
+    for &(lo, hi) in ranges {
+        if lo > next {
+            out.push((next, lo - 1));
+        }
+        next = hi.saturating_add(1);
+    }
+    if next <= MAX_CP {
+        out.push((next, MAX_CP));
+    }
+    out
+}
+
+/// Code unit ranges as code point ranges.
+pub(super) fn widen(ranges: &[(u16, u16)]) -> Vec<(u32, u32)> {
+    ranges
+        .iter()
+        .map(|&(lo, hi)| (u32::from(lo), u32::from(hi)))
+        .collect()
+}
+
+/// The entries of `table` (sorted by their first element) whose first
+/// element is in `lo..=hi`.
+fn cp_entries_in(table: &[(u32, u32)], lo: u32, hi: u32) -> &[(u32, u32)] {
+    let from = table.partition_point(|&(k, _)| k < lo);
+    let to = table.partition_point(|&(k, _)| k <= hi);
+    table.get(from..to).unwrap_or_default()
+}
+
+/// Unicode mode's `Canonicalize` up to the choice of representative: two
+/// code points match case-insensitively when they fold to the same value.
+#[inline]
+pub(super) fn fold(c: u32) -> u32 {
+    if c < 0x80 {
+        return if (0x61..=0x7A).contains(&c) {
+            c - 0x20
+        } else {
+            c
+        };
+    }
+    match FOLD.binary_search_by_key(&c, |&(u, _)| u) {
+        Ok(i) => FOLD.get(i).map_or(c, |&(_, r)| r),
+        Err(_) => c,
+    }
+}
+
+/// Closes a set of code points (sorted, disjoint, inclusive ranges) over
+/// Unicode mode's case-insensitive equivalence.
+pub(super) fn close_over_cps(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut reps: Vec<u32> = Vec::new();
+    for &(lo, hi) in ranges {
+        reps.extend(cp_entries_in(FOLD, lo, hi).iter().map(|&(_, r)| r));
+        reps.extend(cp_entries_in(FOLD_BY_REP, lo, hi).iter().map(|&(r, _)| r));
+    }
+    reps.sort_unstable();
+    reps.dedup();
+    let mut all: Vec<(u32, u32)> = ranges.to_vec();
+    for &r in &reps {
+        all.push((r, r));
+        all.extend(
+            cp_entries_in(FOLD_BY_REP, r, r)
+                .iter()
+                .map(|&(_, c)| (c, c)),
+        );
+    }
+    normalize_cps(&mut all);
+    all
+}
+
+/// `\b` and `\B` with the `u` and `i` flags: `\w` closed over case, which
+/// adds U+017F and U+212A.
+#[inline]
+pub(super) fn is_word_char_unicode_icase(c: u16) -> bool {
+    is_word_char(c) || c == 0x017F || c == 0x212A
+}
+
+fn find_name(
+    table: &'static [(&str, &'static [(u32, u32)])],
+    name: &str,
+) -> Option<&'static [(u32, u32)]> {
+    let i = table.binary_search_by(|&(n, _)| n.cmp(name)).ok()?;
+    table.get(i).map(|&(_, set)| set)
+}
+
+/// The code points of `\p{name}` (`value` is `None`) or `\p{name=value}`,
+/// by the names V8 accepts; `None` for an invalid name.
+pub(super) fn property(name: &str, value: Option<&str>) -> Option<&'static [(u32, u32)]> {
+    match value {
+        None => find_name(GENERAL_CATEGORY, name).or_else(|| find_name(BINARY, name)),
+        Some(value) => match name {
+            "General_Category" | "gc" => find_name(GENERAL_CATEGORY, value),
+            "Script" | "sc" => find_name(SCRIPT, value),
+            "Script_Extensions" | "scx" => find_name(SCRIPT_EXTENSIONS, value),
+            _ => None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +343,49 @@ mod tests {
         let mut flipped: Vec<(u16, u16)> = CANON_BY_UNIT.iter().map(|&(u, c)| (c, u)).collect();
         flipped.sort_unstable();
         assert_eq!(flipped, CANON_BY_VALUE);
+    }
+
+    #[test]
+    fn unicode_mode_folding() {
+        for t in [FOLD, FOLD_BY_REP] {
+            assert!(t.windows(2).all(|w| w[0] < w[1]));
+        }
+        for &(c, r) in FOLD {
+            assert!(r < c, "{c:#x}");
+            assert_eq!(fold(r), r, "{c:#x}");
+            assert_eq!(fold(c), r, "{c:#x}");
+        }
+        assert_eq!(fold(0x017F), fold(u32::from(b's')));
+        assert_eq!(fold(0x212A), fold(u32::from(b'K')));
+        assert_eq!(fold(0x1E9E), fold(0xDF));
+        assert_ne!(fold(0x0130), fold(u32::from(b'i')));
+        assert_eq!(fold(0x10428), fold(0x10400));
+        assert_eq!(
+            close_over_cps(&[(0x73, 0x73)]),
+            vec![(0x53, 0x53), (0x73, 0x73), (0x17F, 0x17F)]
+        );
+        assert_eq!(
+            negate_cps(&[(0, 0x40), (0x10FFFF, 0x10FFFF)]),
+            vec![(0x41, 0x10FFFE)]
+        );
+    }
+
+    #[test]
+    fn property_names() {
+        assert!(property("L", None).is_some());
+        assert!(property("Letter", None).is_some());
+        assert!(property("Extended_Pictographic", None).is_some());
+        assert!(property("Emoji_Modifier", None).is_some());
+        assert_eq!(
+            property("gc", Some("Lu")),
+            property("Uppercase_Letter", None)
+        );
+        assert!(property("sc", Some("Latn")).is_some());
+        assert!(property("Script_Extensions", Some("Latin")).is_some());
+        assert!(property("l", None).is_none());
+        assert!(property("Latin", None).is_none());
+        assert!(property("Lowercase", Some("Yes")).is_none());
+        assert!(property("Script", None).is_none());
     }
 
     #[test]

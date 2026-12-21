@@ -1190,9 +1190,12 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         content_length.is_none_or(|length| length <= MAX_REQUEST_BODY),
         "the request body is larger than {MAX_REQUEST_BODY} bytes"
     );
-    if framing
-        .get("expect")
-        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
+    // HTTP/1.0 has no interim responses: a server ignores the expectation (RFC 9110, 10.1.1), or
+    // the client takes the 100 as the whole response.
+    if version != "HTTP/1.0"
+        && framing
+            .get("expect")
+            .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
         stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
@@ -2183,7 +2186,7 @@ fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<InputRequest>> {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let inputs_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
+    for (n, line) in crate::lang::without_bom(&text).lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
@@ -4576,6 +4579,16 @@ binary = true
     }
 
     #[test]
+    fn an_http_1_0_request_gets_no_100_continue() {
+        let mut c = client(
+            b"POST /upload HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body.as_deref(), Some("abc"));
+        assert!(c.heard.is_empty(), "sent an interim response to HTTP/1.0");
+    }
+
+    #[test]
     fn request_fixed_body_rejects_malformed_lengths_and_accepts_equal_duplicates() {
         let request = |lengths: &str| {
             let msg = format!("POST /x HTTP/1.1\r\n{lengths}\r\n\r\nabc trailing");
@@ -5494,5 +5507,20 @@ binary = true
             let (body, _) = read_chunked(&mut empty, padded.to_vec(), None).unwrap();
             assert_eq!(body, b"hello");
         }
+    }
+
+    #[test]
+    fn an_inputs_file_with_a_utf8_bom_reads() {
+        let root = app::temp_dir("http-inputs-bom").unwrap();
+        let path = root.join("inputs.jsonl");
+        std::fs::write(
+            &path,
+            "\u{feff}{\"name\":\"health\",\"method\":\"GET\",\"path\":\"/health\"}\n",
+        )
+        .unwrap();
+        let result = read_inputs(&path, &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let inputs = result.unwrap();
+        assert_eq!(inputs.len(), 1);
     }
 }

@@ -103,6 +103,50 @@ pub(crate) fn values_close_with_order(
     }
 }
 
+/// Whether the character before byte `i` can continue an identifier (Unicode `XID_Continue`:
+/// letters, combining marks and decimal digits of any script), with `_` only when `underscore`. A
+/// byte test would miss a letter such as `é`, whose last byte is not ASCII, and read the digits
+/// after it as a number of their own; the combining accent of a decomposed `é` is part of the word
+/// too. `²` and `½` are numbers but not decimal digits, so a number after them is still compared,
+/// as before. `i` is the position of an ASCII byte, so a boundary.
+fn after_word_char(line: &str, i: usize, underscore: bool) -> bool {
+    line[..i].chars().next_back().is_some_and(|c| match c {
+        '_' => underscore,
+        // Middle dots are `XID_Continue` but stand alone as punctuation (`·1.5`).
+        '\u{b7}' | '\u{387}' => false,
+        c => unicode_ident::is_xid_continue(c),
+    })
+}
+
+/// Where the number that starts at byte `i` ends: a sign, digits, a fraction and an exponent.
+fn number_end(bytes: &[u8], mut i: usize) -> usize {
+    if bytes.get(i) == Some(&b'-') {
+        i += 1;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j].is_ascii_digit() {
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            i = j;
+        }
+    }
+    i
+}
+
 /// A line split into number tokens and the text between them.
 pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
     let bytes = line.as_bytes();
@@ -112,51 +156,34 @@ pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
         let starts_digit = bytes[i].is_ascii_digit();
         let starts_leading_dot = bytes[i] == b'.'
             && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-            && (i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
-                    || bytes[i - 1] == b'.'));
+            && (i == 0 || !(after_word_char(line, i, true) || bytes[i - 1] == b'.'));
         let starts_signed = bytes[i] == b'-'
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && (i == 0 || !after_word_char(line, i, false))
             && (bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
                 || (bytes.get(i + 1) == Some(&b'.')
                     && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)));
         let starts = starts_digit || starts_leading_dot || starts_signed;
-        if !starts
-            || (i > 0
-                && (bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'_'
-                    // A `.` belongs to a number only after a digit (`1.2.5`); `0..5` is punctuation.
-                    || (bytes[i - 1] == b'.' && i >= 2 && bytes[i - 2].is_ascii_digit())))
-        {
+        if !starts {
             i += 1;
             continue;
         }
+        if i > 0
+            && (after_word_char(line, i, true)
+                // Digits after a `.` that follows a word (`1.2.5`, `é.5`) are part of it;
+                // after `0..5` or `=.5` the `.` is punctuation or starts the number.
+                || (bytes[i - 1] == b'.' && after_word_char(line, i - 1, true)))
+        {
+            // The whole number stays in the word, its exponent too: in `e.5e-9` the `-9` is
+            // not a number of its own.
+            i = if starts_digit {
+                number_end(bytes, i)
+            } else {
+                i + 1
+            };
+            continue;
+        }
         let start = i;
-        if bytes[i] == b'-' {
-            i += 1;
-        }
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-        }
-        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
-            let mut j = i + 1;
-            if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j].is_ascii_digit() {
-                while j < bytes.len() && bytes[j].is_ascii_digit() {
-                    j += 1;
-                }
-                i = j;
-            }
-        }
+        i = number_end(bytes, i);
         text.push(&line[last..start]);
         numbers.push(&line[start..i]);
         last = i;
@@ -402,6 +429,41 @@ mod tests {
         // A bare `.` (range punctuation, `0..5`) does not hide the number after it.
         assert!(line_close("range 0..5", "range 0..5.0000000001", t));
         assert!(!line_close("range 0..5", "range 0..6", t));
+    }
+
+    #[test]
+    fn digits_after_a_non_ascii_letter_belong_to_the_identifier() {
+        let t = 1e-9;
+        // `é` ends in a non-ASCII byte, so a byte test read `1.5` as a number of its own and
+        // forgave the difference, which `cafe1.5` already refused.
+        assert!(!line_close("cafe1.5", "cafe1.5000000001", t));
+        assert!(!line_close("café1.5", "café1.5000000001", t));
+        assert!(!line_close("名前1.5", "名前1.5000000001", t));
+        assert!(!line_close("é.5", "é.5000000001", t));
+        // A number after a non-letter, or after a space, is still compared within the tolerance.
+        assert!(line_close("café 1.5", "café 1.5000000001", t));
+        assert!(line_close("€1.5", "€1.5000000001", t));
+        // Digits after the dot of a word are part of it too, also with an exponent that would
+        // bring the two tokens within the tolerance.
+        assert!(!line_close("é.5", "é.5000000001e-9", t));
+        assert!(!line_close("e.5", "e.5000000001e-9", t));
+        assert!(line_close("range 0..5", "range 0..5.0000000001", t));
+        assert!(line_close("x=.5", "x=.5000000001", t));
+        // `²` and `½` are numeric but not letters: the number after them is still compared.
+        assert!(line_close("m²1.5", "m²1.5000000001", t));
+        assert!(line_close("½1.5", "½1.5000000001", t));
+        assert!(!line_close("item_12.5", "item_12.5000000001", t));
+        // A decomposed `é` (`e` and a combining accent) and a digit of another script end a word
+        // as well.
+        assert!(!line_close("cafe\u{301}1.5", "cafe\u{301}1.5000000001", t));
+        assert!(!line_close("x\u{663}1.5", "x\u{663}1.5000000001", t));
+        // The exponent of a number in a word is in the word too.
+        assert!(!line_close("e.5e-9", "e.5e-9.0000000001", t));
+        assert!(!line_close("v1e-9", "v1e-9.0000000001", t));
+        // A middle dot is punctuation: the number after it is compared.
+        assert!(line_close("·1.5", "·1.5000000001", t));
+        // A subtraction after a word still compares the number.
+        assert!(line_close("x-1.5", "x-1.5000000001", t));
     }
 
     #[test]

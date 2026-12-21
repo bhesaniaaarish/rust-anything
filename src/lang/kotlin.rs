@@ -2149,11 +2149,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         })
         .collect();
     let package = package_name_in(root, source);
-    let stem = path
-        .rsplit('/')
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches(".kt");
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let stem = file_name.strip_suffix(".kt").unwrap_or(file_name);
     let top_class = file_jvm_name(root, source).unwrap_or_else(|| {
         // Kotlin capitalizes the file's first letter for the default JVM facade:
         // `app.kt` in package `p` becomes `p.AppKt`, not `p.appKt`.
@@ -3974,5 +3971,12 @@ fun global(key: String): String = Env.getenv(key)
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn exports_strips_only_one_kt_extension() {
+        let fns = exports("foo.kt.kt", "fun hi(): Int = 1\n");
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].prototype.as_deref(), Some("Foo.ktKt.hi()"));
     }
 }

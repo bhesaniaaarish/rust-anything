@@ -5,7 +5,7 @@ description: How to estimate what a Rust port will cost and how much faster it c
 
 # Rust migration cost and speedup
 
-**Measure one real run first. It gives you a hard upper limit on the speedup, and that limit is often low enough to end the discussion.** Then look at what similar ports cost.
+**How much faster could a Rust rewrite make a Python job? Measure one real run first. It gives you a hard upper limit on the speedup, and that limit is often low enough to end the discussion.** Then look at what similar ports cost.
 
 ## The speedup limit
 
@@ -15,7 +15,7 @@ If a function takes a share `p` of the run and becomes `k` times faster, the who
 speedup = 1 / ((1 - p) + p / k)
 ```
 
-This is Amdahl's law. With an infinitely fast port, the limit is `1 / (1 - p)`.
+This follows [Gene Amdahl’s original speedup analysis](https://doi.org/10.1145/1465482.1465560). With an infinitely fast port, the limit is `1 / (1 - p)`.
 
 | Share of the run | Limit | If the function gets 3x faster | If it gets 10x faster |
 | ---: | ---: | ---: | ---: |
@@ -97,6 +97,6 @@ It is when one part dominates the run, the work is computation and not waiting, 
 
 ## Where Pro helps
 
-The free answer tells you when to stop. [Rust Anything Pro](/pro#worth-it) adds the right-hand column above for your own measurement. It receives sizes, shares and public package names, never your code, file names or function names.
+The free answer tells you when to stop. [Rust Anything Pro](/pro#sample-answer) adds the right-hand column above for your own measurement. It receives sizes, shares and public package names, never your code, file names or function names.
 
 Next: [Is Rust worth it?](/docs/concepts/worth-it) · [Python to Rust](/docs/migrate/python-to-rust) · [TypeScript to Rust](/docs/migrate/typescript-to-rust)

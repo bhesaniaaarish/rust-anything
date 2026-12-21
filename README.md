@@ -78,7 +78,7 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 When even porting all of the project's own code could not reach the target, it says **keep the original** instead. The token cost is pooled from 32 agent ports we recorded. [How the answer is worked out](https://rustanything.ai/docs/concepts/worth-it)
 
-[Pro](https://rustanything.ai/pro#worth-it) turns the same measurement into a realistic speedup range and the token cost and pass rate of each plan, from recorded ports. Only refs, numbers and public package names are sent; function and file names stay on your computer. [Rustify](https://github.com/erkamyaman/rustify) does both from its Assess page.
+[Compare a sample free and Pro assessment](https://rustanything.ai/pro#sample-answer). [Pro](https://rustanything.ai/pro#worth-it) turns the same measurement into a realistic speedup range and the token cost and pass rate of each plan, from recorded ports. Only refs, numbers and public package names are sent; function and file names stay on your computer. [Rustify](https://github.com/erkamyaman/rustify) does both from its Assess page.
 
 Guides: [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Rewrite step by step](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Cost and speedup](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Compared with PyO3, napi-rs, Hurl and others](https://rustanything.ai/docs/compare/overview)
 

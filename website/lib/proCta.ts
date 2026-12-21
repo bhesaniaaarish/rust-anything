@@ -6,7 +6,7 @@ export interface ProCta {
 
 const estimate: ProCta = {
   text: 'The measurement on this page is free. Pro turns it into a realistic speedup range and a token budget, based on recorded ports.',
-  href: '/pro#worth-it',
+  href: '/pro#sample-answer',
   label: 'See a sample answer',
 }
 const crates: ProCta = {

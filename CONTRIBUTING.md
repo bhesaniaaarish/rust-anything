@@ -107,6 +107,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     folder.
   - `tests/app_dumped.rs`: `app record --dumped`, a SQLite file compared by its contents.
   - `tests/app_handoff.rs`: `app handoff`, each version reading the files the other one wrote.
+  - `tests/app_gate.rs`: `gate` on a port translated by hand: the Rust checks, `app replay` of the
+    recorded cases against `--build` or the saved build, and `obligations --check`.
   - `tests/app_recording.rs`: what `app record` notices: a clock in whole seconds, state shared
     between cases, and files it could not open because `--fresh` was not given.
   - `tests/app_stale.rs`: re-recording replaces the case set; a hand-written case is kept and
@@ -182,6 +184,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     for its original's repository, and the agent prompt `go` writes carries the rules.
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
     stale recording, leaves the working directory alone, and stops a case that never returns.
+  - `tests/non_utf8_args.rs`: an argument that is not UTF-8 reaches the parser, which refuses it
+    where a command reads text, instead of the CLI panicking.
   - `tests/reach.rs`: `record` searches for inputs that reach the original's rare conditions, and
     names the ones nothing reached.
   - `tests/float_files.rs`: float files compared within the tolerance.
@@ -192,6 +196,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     types, JSON tags and field collisions.
   - `tests/c_pointers.rs` and `tests/c_structs.rs`: C buffers and out-pointers, and structs passed
     or returned by value.
+  - `tests/c_self.rs`: a C function named after a Rust keyword (`self`) is exported under its C
+    name, and a C caller linked against the crate reaches the port.
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and
     `tests/go_record_cgo.rs`: recording Go modules (internal packages, `go.mod` directives,
     versioned paths with spaces, cgo).
@@ -251,6 +257,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/obligations_reach.rs`: the files and directories the ledger reads.
   - `tests/obligations_source.rs`: `rust/obligations-source.toml`, for an original the repository
     keeps out of sight, and the commands and flags no detector can see.
+  - `tests/obligations_scope.rs`: the ledger covers the code `analyze` plans, and `--package`,
+    `--include` and `--exclude` (or the same keys in `rust/obligations-source.toml`) scope it.
   - `tests/obligations_surface.rs`: surface detection across modules and routing styles.
   - `tests/obligations_ts.rs`: TypeScript and JavaScript commands, flags, routes and environment
     variables.

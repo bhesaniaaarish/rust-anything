@@ -25,13 +25,23 @@ fn record_within(
     http: bool,
     timeout_secs: Option<u64>,
 ) -> anyhow::Result<app::RecordOutcome> {
+    record_with(repo, run, http, timeout_secs, false)
+}
+
+fn record_with(
+    repo: &Path,
+    run: &[String],
+    http: bool,
+    timeout_secs: Option<u64>,
+    traps: bool,
+) -> anyhow::Result<app::RecordOutcome> {
     app::record(&RecordOptions {
         repo,
         run,
         inputs: Some(&repo.join("in.jsonl")),
         normalize: &[],
         name: None,
-        traps: false,
+        traps,
         timeout_secs,
         http: http.then_some(true),
         server_args: None,
@@ -688,4 +698,101 @@ fn a_removed_case_s_folder_that_a_kept_base_passes_through_stays() {
     assert_eq!(second.stale, ["two"], "{second:?}");
     assert!(kept, "two.in was removed, which mine's base goes through");
     assert_eq!((again.passed, again.total), (2, 2), "{:?}", again.failures);
+}
+
+#[test]
+fn recording_again_with_more_inputs_keeps_the_traps_recorded_before() {
+    // #2802: the cap on traps is shared by every input, and the traps a recording kept used to
+    // be picked again from scratch, so a few more inputs swapped out recorded, passing cases.
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = repo("traps");
+    std::fs::write(repo.join("cli.py"), "import sys\nprint(sys.argv[1:])\n").unwrap();
+    let inputs = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("{{\"name\":\"cmd{i:02}\",\"args\":[\"cmd{i:02}\",\"7\",\"hi\"]}}\n"))
+            .collect()
+    };
+    let run = [python.to_string(), "cli.py".to_string()];
+    std::fs::write(repo.join("in.jsonl"), inputs(12)).unwrap();
+    let first = record_with(&repo, &run, false, None, true).unwrap();
+    assert_eq!(first.traps_dropped, 0, "{first:?}");
+    assert!((1..300).contains(&first.traps), "{first:?}");
+    // Each recorded trap's case name and its arguments.
+    let trap_args = || -> std::collections::BTreeMap<String, Vec<String>> {
+        std::fs::read_dir(app::cases_dir(&repo))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "toml")
+                    && p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("trap-")
+            })
+            .map(|p| {
+                let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+                let doc: toml_edit::DocumentMut =
+                    std::fs::read_to_string(p).unwrap().parse().unwrap();
+                let args = doc["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect();
+                (name, args)
+            })
+            .collect()
+    };
+    let inputs_of = |named: &std::collections::BTreeMap<String, Vec<String>>| {
+        named
+            .values()
+            .cloned()
+            .collect::<std::collections::BTreeSet<Vec<String>>>()
+    };
+    let before = inputs_of(&trap_args());
+    assert_eq!(before.len(), first.traps);
+
+    std::fs::write(repo.join("in.jsonl"), inputs(40)).unwrap();
+    let second = record_with(&repo, &run, false, None, true).unwrap();
+    let second_named = trap_args();
+    let after = inputs_of(&second_named);
+    // The same inputs again: nothing to add, so every trap keeps its case name and its inputs.
+    let third = record_with(&repo, &run, false, None, true).unwrap();
+    let third_named = trap_args();
+    std::fs::remove_dir_all(&repo).unwrap();
+    assert_eq!(
+        second_named, third_named,
+        "an unchanged recording gave a trap another case name or other arguments"
+    );
+    let renamed: Vec<_> = third
+        .stale
+        .iter()
+        .filter(|n| n.starts_with("trap-"))
+        .collect();
+    assert!(
+        renamed.is_empty(),
+        "{} traps renamed on an unchanged recording: {renamed:?}",
+        renamed.len()
+    );
+
+    assert_eq!(second.traps, 300, "{second:?}");
+    assert!(second.traps_dropped > 0, "{second:?}");
+    let lost: Vec<_> = second
+        .stale
+        .iter()
+        .filter(|n| n.starts_with("trap-"))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "{} recorded traps removed: {lost:?}",
+        lost.len()
+    );
+    assert!(
+        before.is_subset(&after),
+        "{} recorded trap inputs lost",
+        before.difference(&after).count()
+    );
 }

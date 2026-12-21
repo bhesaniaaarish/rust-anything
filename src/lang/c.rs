@@ -987,10 +987,27 @@ fn without_qualifiers(base: &str) -> String {
         .join(" ")
 }
 
+fn strip_trailing_ptr_qualifiers(mut s: &str) -> &str {
+    loop {
+        s = s.trim_end();
+        let next = ["const", "restrict", "volatile"].iter().find_map(|q| {
+            s.strip_suffix(q).filter(|rest| {
+                rest.is_empty() || rest.ends_with(|c: char| c.is_whitespace() || c == '*')
+            })
+        });
+        match next {
+            Some(rest) => s = rest,
+            None => return s,
+        }
+    }
+}
+
 /// A declared type with typedefs and enums replaced by their scalar, `const` kept.
 fn resolve_type(c_type: &str) -> String {
     let stars = c_type.matches('*').count();
-    let base = c_type.trim_end_matches(['*', ' ']).trim();
+    let base = strip_trailing_ptr_qualifiers(c_type)
+        .trim_end_matches(['*', ' '])
+        .trim();
     let is_const = base.split_whitespace().any(|w| w == "const");
     let bare = without_qualifiers(base);
     let resolved = if bare.starts_with("enum ") {
@@ -1022,7 +1039,8 @@ fn pointee(c_type: &str) -> Option<(String, bool)> {
     if normalized.matches('*').count() != 1 || normalized.contains("(fn)") {
         return None;
     }
-    let base = normalized.trim_end_matches(['*', ' ']).trim();
+    let (base, _) = normalized.split_once('*')?;
+    let base = base.trim();
     let is_const = base.split_whitespace().any(|w| w == "const");
     Some((without_qualifiers(base), is_const))
 }
@@ -2847,5 +2865,19 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         let dirs: Vec<&str> = ws.packages.iter().map(|p| p.dir.as_str()).collect();
         assert!(dirs.contains(&"sub_gnu"), "missing sub_gnu in {dirs:?}");
         assert!(dirs.contains(&"sub_lower"), "missing sub_lower in {dirs:?}");
+    }
+
+    #[test]
+    fn resolve_type_strips_top_level_pointer_qualifiers() {
+        assert_eq!(resolve_type("char * const"), "char*");
+        assert_eq!(resolve_type("const char * const"), "const char*");
+        assert_eq!(resolve_type("int * restrict"), "int*");
+    }
+
+    #[test]
+    fn pointee_strips_top_level_pointer_qualifiers() {
+        assert_eq!(pointee("char * const"), Some(("char".into(), false)));
+        assert_eq!(pointee("const char * const"), Some(("char".into(), true)));
+        assert_eq!(pointee("int * restrict"), Some(("int".into(), false)));
     }
 }

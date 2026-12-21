@@ -19,6 +19,7 @@ pub fn schema(command: &str) -> String {
     match command {
         "analyze" => crate::analyze::SCHEMA,
         "profile" => crate::profile::SCHEMA,
+        "report" => crate::card::SCHEMA,
         "obligations" => crate::obligations::SCHEMA,
         "evidence" => crate::obligations::evidence::EVIDENCE_SCHEMA,
         "standing" => crate::obligations::standing::STANDING_SCHEMA,
@@ -833,5 +834,10 @@ mod tests {
         std::fs::write(&path, "\u{feff}{\"passed\":true}").unwrap();
         let loaded: serde_json::Value = load(scratch.path(), LAST_GATE).unwrap();
         assert_eq!(loaded["passed"], true);
+    }
+
+    #[test]
+    fn report_schema_matches_the_json_report() {
+        assert_eq!(schema("report"), crate::card::SCHEMA);
     }
 }

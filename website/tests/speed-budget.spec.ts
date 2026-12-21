@@ -1,0 +1,23 @@
+import { expect, test } from '@playwright/test'
+
+test('speed budget distinguishes a possible target from the theoretical limit', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Check your target for free' }).click()
+  const calculator = page.locator('#speed-budget')
+  const result = calculator.getByRole('status')
+  await expect(result).toContainText('5.17×')
+  const share = calculator.getByRole('slider')
+  await expect(share).toBeEnabled()
+  await share.press('End')
+  await calculator.getByText('3×', { exact: true }).click()
+  await expect(result).toContainText('3.00×')
+  await calculator.getByText('2×', { exact: true }).click()
+  await share.focus()
+  for (let i = 0; i < 50; i++) await share.press('ArrowLeft')
+  await expect(result).toContainText('One function won’t be enough')
+  await expect(calculator.getByRole('link')).toHaveAttribute('href', '/docs/concepts/worth-it')
+  await share.press('ArrowRight')
+  await expect(result).toContainText('51.00×')
+  await calculator.getByRole('link').click()
+  await expect(page.locator('#sample-answer')).toBeInViewport()
+})

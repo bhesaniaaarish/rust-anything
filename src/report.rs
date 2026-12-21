@@ -73,12 +73,12 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
                 .names
                 .iter()
                 .filter(|n| **n != d.name)
-                .map(|n| format!("`{}`", table_cell(n)))
+                .map(|n| crate::app::code_span(&table_cell(n)))
                 .collect();
             writeln!(
                 out,
-                "| `{}`{} | {} | {} | {} | {} | {} |",
-                table_cell(&d.name),
+                "| {}{} | {} | {} | {} | {} | {} |",
+                crate::app::code_span(&table_cell(&d.name)),
                 if others.is_empty() {
                     String::new()
                 } else {
@@ -101,7 +101,7 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
             p.wave,
             p.units
                 .iter()
-                .map(|u| format!("`{u}`"))
+                .map(|u| crate::app::code_span(u))
                 .collect::<Vec<_>>()
                 .join(", "),
             if p.tangled {
@@ -216,9 +216,10 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 }
             )?;
             for u in &kept {
+                let id = crate::app::code_span(&u.id);
                 match u.notes.first() {
-                    Some(note) => writeln!(out, "- `{}`: {note}", u.id)?,
-                    None => writeln!(out, "- `{}`", u.id)?,
+                    Some(note) => writeln!(out, "- {id}: {note}")?,
+                    None => writeln!(out, "- {id}")?,
                 }
             }
             writeln!(out)?;
@@ -256,9 +257,9 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             };
             writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
-                table_cell(&u.id),
+                crate::app::code_span(&table_cell(&u.id)),
                 u.status.label(),
                 action,
                 u.loc,
@@ -293,10 +294,10 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             };
             writeln!(
                 out,
-                "### {}. {} (`{}`, {}, {}{deps})\n",
+                "### {}. {} ({}, {}, {}{deps})\n",
                 p.order,
                 p.name,
-                if p.dir.is_empty() { "." } else { &p.dir },
+                crate::app::code_span(if p.dir.is_empty() { "." } else { &p.dir }),
                 p.runtime,
                 count(p.test_files, "test file")
             )?;
@@ -316,9 +317,9 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             for u in units {
                 writeln!(
                     out,
-                    "| {} | `{}` | {} | {} | {} | {} | {} |",
+                    "| {} | {} | {} | {} | {} | {} | {} |",
                     u.wave,
-                    table_cell(&u.id),
+                    crate::app::code_span(&table_cell(&u.id)),
                     status_label(u.status),
                     u.loc,
                     u.readiness,
@@ -337,8 +338,8 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
         for d in &r.dependencies {
             writeln!(
                 out,
-                "| `{}` | {} | {} | {} | {} |",
-                table_cell(&d.name),
+                "| {} | {} | {} | {} | {} |",
+                crate::app::code_span(&table_cell(&d.name)),
                 d.used_by,
                 table_cell(d.crates.unwrap_or("?")),
                 d.fit,
@@ -358,8 +359,8 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
         for u in blocked {
             writeln!(
                 out,
-                "- `{}`: {}",
-                u.id,
+                "- {}: {}",
+                crate::app::code_span(&u.id),
                 u.notes.first().map_or("", String::as_str)
             )?;
         }
@@ -404,7 +405,7 @@ fn listed(items: &[String], max: usize) -> String {
     text
 }
 
-fn scope_line(r: &Report) -> Option<String> {
+pub(crate) fn scope_line(r: &Report) -> Option<String> {
     use crate::analyze::Reason;
     let scope = r.scope.as_ref()?;
     let planned = match scope.mode {
@@ -435,11 +436,15 @@ fn scope_line(r: &Report) -> Option<String> {
                     count(l.files, "file"),
                     l.samples
                         .iter()
-                        .map(|s| format!("`{s}`"))
+                        .map(|s| crate::app::code_span(s))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                (false, _) => format!("`{}` ({})", l.what, count(l.files, "file")),
+                (false, _) => format!(
+                    "{} ({})",
+                    crate::app::code_span(&l.what),
+                    count(l.files, "file")
+                ),
             })
             .collect();
         if !groups.is_empty() {
@@ -476,7 +481,7 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
         let crossing: Vec<String> = items
             .iter()
             .filter(|i| i.bridgeable)
-            .map(|i| format!("`{}`", i.name))
+            .map(|i| crate::app::code_span(&i.name))
             .collect();
         let kept: Vec<String> = items
             .iter()
@@ -485,8 +490,8 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
             })
             .map(|i| {
                 format!(
-                    "`{}` ({})",
-                    i.name,
+                    "{} ({})",
+                    crate::app::code_span(&i.name),
                     i.reason.as_deref().unwrap_or("its signature")
                 )
             })
@@ -494,9 +499,13 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
         let separate: Vec<_> = items
             .iter()
             .filter(|i| i.reason.as_deref() == Some(crate::bridge::MULTI_DEFAULT_REASON))
-            .map(|i| format!("`{}`", i.name))
+            .map(|i| crate::app::code_span(&i.name))
             .collect();
-        let mut line = format!("- `{package}`: {}", count(items.len(), "public export"));
+        let mut line = format!(
+            "- {}: {}",
+            crate::app::code_span(package),
+            count(items.len(), "public export")
+        );
         if !crossing.is_empty() {
             let _ = write!(
                 line,
@@ -526,7 +535,7 @@ fn next_steps(out: &mut String, r: &Report) -> std::fmt::Result {
     }
     writeln!(out, "## Why these picks, and what is left to decide\n")?;
     for n in &r.next {
-        writeln!(out, "- `{}`: {}", n.about, n.why)?;
+        writeln!(out, "- {}: {}", crate::app::code_span(&n.about), n.why)?;
         for u in &n.undecided {
             writeln!(out, "  - {u}")?;
         }
@@ -536,7 +545,7 @@ fn next_steps(out: &mut String, r: &Report) -> std::fmt::Result {
                 "  - Look at {}.",
                 n.look_at
                     .iter()
-                    .map(|l| format!("`{l}`"))
+                    .map(|l| crate::app::code_span(l))
                     .collect::<Vec<_>>()
                     .join(", ")
             )?;
@@ -554,7 +563,7 @@ pub(crate) fn count(n: usize, word: &str) -> String {
 }
 
 fn unit_detail(out: &mut String, u: &UnitReport) -> std::fmt::Result {
-    writeln!(out, "### `{}`\n", u.id)?;
+    writeln!(out, "### {}\n", crate::app::code_span(&u.id))?;
     writeln!(
         out,
         "{} in {}, full import wave {}, priority {}, readiness {}, bridge **{}**.\n",
@@ -576,7 +585,7 @@ fn unit_detail(out: &mut String, u: &UnitReport) -> std::fmt::Result {
             risk.count,
             risk.samples
                 .iter()
-                .map(|s| format!("`{s}`"))
+                .map(|s| crate::app::code_span(s))
                 .collect::<Vec<_>>()
                 .join(", ")
         )?;
@@ -682,6 +691,65 @@ mod tests {
             11,
             "{row}"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_unit_id_with_a_backtick_renders_as_one_markdown_code_span() {
+        let root = crate::app::temp_dir("report-backtick-id").unwrap();
+        std::fs::write(
+            root.join("a`b.ts"),
+            "export function f(x: number): number { return x + 1; }\n",
+        )
+        .unwrap();
+        let report = crate::analyze::analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let plan = markdown(&report, "backtick");
+        assert!(
+            plan.lines().any(|l| l.starts_with("### `` a`b.ts ``")),
+            "{plan}"
+        );
+        assert!(
+            plan.lines()
+                .any(|l| l.starts_with("| 1 | `` a`b.ts `` | ready |")),
+            "{plan}"
+        );
+        assert!(!plan.contains("`a`b.ts`"), "{plan}");
+    }
+
+    #[test]
+    fn whole_app_names_with_backticks_keep_their_code_spans() {
+        use crate::whole_app::{Dependency, Piece, WholeApp};
+
+        let app = WholeApp {
+            shape: "cli",
+            entry_points: Vec::new(),
+            dependencies: vec![Dependency {
+                name: "left`right".into(),
+                names: vec!["left`right".into(), "alias`name".into()],
+                declared: true,
+                used_by: 1,
+                crates: Some("x"),
+                fit: "good",
+                note: "",
+                tooling: false,
+            }],
+            pieces: vec![Piece {
+                wave: 1,
+                units: vec!["a`b.ts".into()],
+                loc: 2,
+                tangled: false,
+            }],
+            decisions: Vec::new(),
+        };
+        let mut output = String::new();
+        super::whole_app(&mut output, &app).unwrap();
+        for safe in ["`` left`right ``", "`` alias`name ``", "`` a`b.ts ``"] {
+            assert!(output.contains(safe), "{output}");
+        }
+        assert!(!output.contains("`left`right`"), "{output}");
+        assert!(!output.contains("`alias`name`"), "{output}");
+        assert!(!output.contains("`a`b.ts`"), "{output}");
     }
 
     /// `## Start here` when nothing can be bridged: one kept unit is named in the singular, two in

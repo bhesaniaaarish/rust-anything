@@ -4926,10 +4926,19 @@ fn default_literal_type(value: Option<Node>, source: &str) -> &'static str {
         }
         "integer" => "int",
         "float" => "number",
+        // `b"..."` is a `string` node too; only its prefix says it holds bytes.
+        "string" if is_bytes_literal(literal, source) => "pybytes",
         "string" => "string",
         "true" | "false" => "boolean",
         _ => "unknown",
     }
+}
+
+/// Whether a string literal has a `b` or `B` in its prefix (`b"x"`, `rb'x'`, `Br"x"`).
+fn is_bytes_literal(string: Node, source: &str) -> bool {
+    named_children(string)
+        .into_iter()
+        .any(|part| part.kind() == "string_start" && text(part, source).contains(['b', 'B']))
 }
 
 /// Parameters in the type dialect, and a reason when the signature cannot cross a bridge.
@@ -5637,6 +5646,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_bytes_default_types_the_parameter_as_bytes() {
+        let (fns, _) = exports(
+            "text.py",
+            "def a(data=b\"a,b\"): return len(data)\n\
+             def b(data=B'x'): return len(data)\n\
+             def c(data=rb'x\\d'): return len(data)\n\
+             def d(data: bytes = b\"a\"): return len(data)\n\
+             def e(data=\"text\"): return len(data)\n\
+             def f(data=r\"\\d\"): return len(data)\n",
+        );
+        let types: Vec<&str> = fns.iter().map(|f| f.params[0].ts_type.as_str()).collect();
+        assert_eq!(
+            types,
+            [
+                "pybytes", "pybytes", "pybytes", "pybytes", "string", "string"
+            ]
+        );
+        // An unannotated parameter with a default is optional, so the port takes an `Option` and
+        // an explicit `None` from Python is accepted, as it is for every other default.
+        assert_eq!(
+            crate::bridge::param_type(&fns[0].params[0]).rust(),
+            "Option<Vec<u8>>"
+        );
+    }
 
     #[test]
     fn dynamic_setuptools_files() {

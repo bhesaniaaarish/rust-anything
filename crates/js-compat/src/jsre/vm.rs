@@ -20,7 +20,9 @@ use super::compiler::{
     CharSet, Guard, Inst, NO_GUARD, NO_REG, ONE_PASS_REGS, Program, Step, UNSET, Unit,
 };
 use super::parser::{Assertion, INFINITY};
-use super::unicode::{canonicalize, is_line_terminator, is_word_char};
+use super::unicode::{
+    canonicalize, fold, is_line_terminator, is_word_char, is_word_char_unicode_icase,
+};
 
 /// The most frames the backtracking stack may hold. V8 throws
 /// "RangeError: Maximum call stack size exceeded" when its backtracking
@@ -60,6 +62,9 @@ const F_LAZY: u32 = 4;
 const F_NEG_LOOK: u32 = 5;
 /// `regs[a..b] = UNSET`.
 const F_CLEAR: u32 = 6;
+/// [`F_GREEDY`] for a run with a `follow` guard: it gives back only to
+/// positions the guard allows.
+const F_GREEDY_SKIP: u32 = 7;
 
 /// The stack overflowed (V8: RangeError).
 pub(super) struct Overflow;
@@ -75,21 +80,54 @@ thread_local! {
 }
 
 /// Searches for a match starting at `from` or later (only at `from` when
-/// `sticky`) and returns its start and end.
+/// `sticky`) and returns its start and end. With `steps_back` (an
+/// expression with the `g` or `y` flag) in Unicode mode, a `from` between
+/// the two halves of a surrogate pair is tried from the pair first, as V8's
+/// `OptionallyStepBackToLeadSurrogate` does: a search from there covers
+/// every later position, a sticky match is then tried at `from` too.
 #[inline(always)]
 pub(super) fn find(
     prog: &Program,
     input: &[u16],
     from: usize,
     sticky: bool,
+    steps_back: bool,
 ) -> Result<Option<(usize, usize)>, Overflow> {
-    let Some(start) = first_start(prog, input, from, sticky)? else {
+    if steps_back && prog.unicode && inside_pair(input, from) {
+        return find_inside_pair(prog, input, from, sticky);
+    }
+    find_from(prog, input, from, sticky)
+}
+
+#[inline(never)]
+fn find_inside_pair(
+    prog: &Program,
+    input: &[u16],
+    from: usize,
+    sticky: bool,
+) -> Result<Option<(usize, usize)>, Overflow> {
+    let found = find_from(prog, input, from - 1, sticky)?;
+    if found.is_some() || !sticky {
+        return Ok(found);
+    }
+    find_from(prog, input, from, sticky)
+}
+
+#[inline(always)]
+fn find_from(
+    prog: &Program,
+    input: &[u16],
+    from: usize,
+    sticky: bool,
+) -> Result<Option<(usize, usize)>, Overflow> {
+    let mut seen = None;
+    let Some(start) = first_start(prog, input, from, sticky, &mut seen)? else {
         return Ok(None);
     };
     match &prog.simple {
-        Some(steps) => Ok(search_simple(prog, steps, input, start, sticky)),
-        None if prog.one_pass => Ok(find_one_pass(prog, input, start, sticky)),
-        None => find_vm(prog, input, start, sticky),
+        Some(steps) => Ok(search_simple(prog, steps, input, start, sticky, seen)),
+        None if prog.one_pass => Ok(find_one_pass(prog, input, start, sticky, seen)),
+        None => find_vm(prog, input, start, sticky, seen),
     }
 }
 
@@ -100,15 +138,44 @@ pub(super) fn exec(
     input: &[u16],
     from: usize,
     sticky: bool,
+    steps_back: bool,
 ) -> Result<Option<Captures>, Overflow> {
-    let Some(start) = first_start(prog, input, from, sticky)? else {
+    if steps_back && prog.unicode && inside_pair(input, from) {
+        return exec_inside_pair(prog, input, from, sticky);
+    }
+    exec_from(prog, input, from, sticky)
+}
+
+#[inline(never)]
+fn exec_inside_pair(
+    prog: &Program,
+    input: &[u16],
+    from: usize,
+    sticky: bool,
+) -> Result<Option<Captures>, Overflow> {
+    let found = exec_from(prog, input, from - 1, sticky)?;
+    if found.is_some() || !sticky {
+        return Ok(found);
+    }
+    exec_from(prog, input, from, sticky)
+}
+
+#[inline(always)]
+fn exec_from(
+    prog: &Program,
+    input: &[u16],
+    from: usize,
+    sticky: bool,
+) -> Result<Option<Captures>, Overflow> {
+    let mut seen = None;
+    let Some(start) = first_start(prog, input, from, sticky, &mut seen)? else {
         return Ok(None);
     };
     match &prog.simple {
-        Some(steps) => Ok(search_simple(prog, steps, input, start, sticky)
+        Some(steps) => Ok(search_simple(prog, steps, input, start, sticky, seen)
             .map(|(start, end)| no_groups(prog.capture_count, start, end))),
-        None if prog.one_pass => Ok(exec_one_pass(prog, input, start, sticky)),
-        None => exec_vm(prog, input, start, sticky),
+        None if prog.one_pass => Ok(exec_one_pass(prog, input, start, sticky, seen)),
+        None => exec_vm(prog, input, start, sticky, seen),
     }
 }
 
@@ -116,9 +183,20 @@ pub(super) fn exec(
 /// the input alone: `from` is past the end, fewer units are left than any
 /// match needs, or the pattern is anchored and `from` is not 0. An input
 /// longer than [`MAX_INPUT`] is left to [`first_start`], which reports it.
+/// In Unicode mode the checks are made from where [`find`] may step back to.
 #[inline(always)]
-pub(super) fn cannot_start(prog: &Program, len: usize, from: usize) -> bool {
+pub(super) fn cannot_start(prog: &Program, input: &[u16], from: usize) -> bool {
+    blocked(prog, input.len(), from) && !(prog.unicode && can_start_at_pair(prog, input, from))
+}
+
+#[inline(always)]
+fn blocked(prog: &Program, len: usize, from: usize) -> bool {
     from > len || (len <= MAX_INPUT && (len - from < prog.min_len || (prog.anchored && from > 0)))
+}
+
+#[inline(never)]
+fn can_start_at_pair(prog: &Program, input: &[u16], from: usize) -> bool {
+    inside_pair(input, from) && !blocked(prog, input.len(), from - 1)
 }
 
 /// The checks before a search, and the first position where a match can
@@ -129,6 +207,7 @@ fn first_start(
     input: &[u16],
     from: usize,
     sticky: bool,
+    seen: &mut Option<usize>,
 ) -> Result<Option<usize>, Overflow> {
     if from > input.len() {
         return Ok(None);
@@ -136,7 +215,31 @@ fn first_start(
     if input.len() > MAX_INPUT {
         return Err(Overflow);
     }
-    Ok(next_start(prog, input, from, sticky))
+    Ok(next_start(prog, input, from, sticky, seen))
+}
+
+/// Whether `pos` falls between the two halves of a surrogate pair.
+#[inline(always)]
+pub(super) fn inside_pair(input: &[u16], pos: usize) -> bool {
+    pos > 0
+        && input
+            .get(pos - 1)
+            .is_some_and(|&c| (0xD800..0xDC00).contains(&c))
+        && input
+            .get(pos)
+            .is_some_and(|&c| (0xDC00..0xE000).contains(&c))
+}
+
+/// The position after the character at `pos`: the next code point in
+/// Unicode mode, the next code unit otherwise.
+#[inline(always)]
+pub(super) fn advance(prog: &Program, input: &[u16], pos: usize) -> usize {
+    let next = pos.saturating_add(1);
+    if prog.unicode && inside_pair(input, next) {
+        next + 1
+    } else {
+        next
+    }
 }
 
 /// The groups of a match by a program that sets none.
@@ -158,10 +261,11 @@ fn find_vm(
     input: &[u16],
     start: usize,
     sticky: bool,
+    seen: Option<usize>,
 ) -> Result<Option<(usize, usize)>, Overflow> {
     with_regs(prog, |regs| {
         let mut stack = Vec::new();
-        let found = search_vm(prog, input, start, sticky, regs, &mut stack);
+        let found = search_vm(prog, input, start, sticky, seen, regs, &mut stack);
         release(stack);
         found
     })
@@ -173,10 +277,11 @@ fn exec_vm(
     input: &[u16],
     start: usize,
     sticky: bool,
+    seen: Option<usize>,
 ) -> Result<Option<Captures>, Overflow> {
     with_regs(prog, |regs| {
         let mut stack = Vec::new();
-        let found = search_vm(prog, input, start, sticky, regs, &mut stack);
+        let found = search_vm(prog, input, start, sticky, seen, regs, &mut stack);
         release(stack);
         Ok(found?.map(|(start, end)| captures(prog.capture_count, regs, start, end)))
     })
@@ -247,15 +352,22 @@ fn find_one_pass(
     input: &[u16],
     start: usize,
     sticky: bool,
+    seen: Option<usize>,
 ) -> Option<(usize, usize)> {
     let mut regs = [UNSET; LOCAL_REGS];
-    search_one_pass(prog, input, start, sticky, &mut regs)
+    search_one_pass(prog, input, start, sticky, seen, &mut regs)
 }
 
 #[inline(never)]
-fn exec_one_pass(prog: &Program, input: &[u16], start: usize, sticky: bool) -> Option<Captures> {
+fn exec_one_pass(
+    prog: &Program,
+    input: &[u16],
+    start: usize,
+    sticky: bool,
+    seen: Option<usize>,
+) -> Option<Captures> {
     let mut regs = [UNSET; LOCAL_REGS];
-    let (start, end) = search_one_pass(prog, input, start, sticky, &mut regs)?;
+    let (start, end) = search_one_pass(prog, input, start, sticky, seen, &mut regs)?;
     Some(captures(prog.capture_count, &regs, start, end))
 }
 
@@ -266,6 +378,7 @@ fn search_one_pass(
     input: &[u16],
     mut start: usize,
     sticky: bool,
+    mut seen: Option<usize>,
     regs: &mut [u32; LOCAL_REGS],
 ) -> Option<(usize, usize)> {
     loop {
@@ -275,7 +388,7 @@ fn search_one_pass(
         if sticky || start >= input.len() {
             return None;
         }
-        start = next_start(prog, input, start + 1, sticky)?;
+        start = next_start(prog, input, start + 1, sticky, &mut seen)?;
         *regs = [UNSET; LOCAL_REGS];
     }
 }
@@ -493,23 +606,85 @@ fn enter_loop(
 }
 
 /// The first position at or after `from` (only `from` when `sticky`) where
-/// a match can start; `from` is at most the length of the input.
+/// a match can start; `from` is at most the length of the input. A search
+/// that is not sticky also needs the program's needle (see
+/// [`Program::needle`]) at or after that
+/// position: `seen` keeps where it was last found.
 #[inline(always)]
-fn next_start(prog: &Program, input: &[u16], from: usize, sticky: bool) -> Option<usize> {
+fn next_start(
+    prog: &Program,
+    input: &[u16],
+    from: usize,
+    sticky: bool,
+    seen: &mut Option<usize>,
+) -> Option<usize> {
     if (prog.anchored && from > 0) || input.len().saturating_sub(from) < prog.min_len {
         return None;
     }
-    let Some(first) = &prog.first else {
-        return Some(from);
-    };
-    if sticky {
-        return input
-            .get(from)
-            .is_some_and(|&c| first.contains(c))
+    let start = match &prog.first {
+        None => from,
+        Some(first) if sticky => {
+            return (input.get(from).is_some_and(|&c| first.contains(c))
+                && may_start(prog, input, from))
             .then_some(from);
+        }
+        Some(first) => {
+            let mut at = from + first.find_in(input.get(from..)?)?;
+            while !may_start(prog, input, at) {
+                at += 1;
+                at += first.find_in(input.get(at..)?)?;
+            }
+            at
+        }
+    };
+    if !sticky
+        && let Some(needle) = &prog.needle
+        && seen.is_none_or(|at| at < start)
+    {
+        *seen = Some(needle.find(input, start)?);
     }
-    let rest = input.get(from..)?;
-    first.find_in(rest).map(|skip| from + skip)
+    Some(start)
+}
+
+/// The checks of [`Program::pairs`] and [`Program::word_start`] at a
+/// position whose unit can start a match.
+#[inline(always)]
+fn may_start(prog: &Program, input: &[u16], at: usize) -> bool {
+    prog.pairs.as_ref().is_none_or(|p| p.allows(input, at))
+        && !(prog.word_start && word_at(input, at.checked_sub(1)))
+}
+
+/// The code point at `pos` and its length in units, reading forward.
+#[inline(always)]
+fn code_point_at(input: &[u16], pos: usize) -> Option<(u32, usize)> {
+    let c = u32::from(*input.get(pos)?);
+    if inside_pair(input, pos) {
+        return None;
+    }
+    if (0xD800..0xDC00).contains(&c)
+        && let Some(&t) = input.get(pos + 1)
+        && (0xDC00..0xE000).contains(&t)
+    {
+        return Some((0x10000 + ((c - 0xD800) << 10) + (u32::from(t) - 0xDC00), 2));
+    }
+    Some((c, 1))
+}
+
+/// The code point that ends at `pos` and its length in units, reading
+/// backward.
+#[inline(always)]
+fn code_point_before(input: &[u16], pos: usize) -> Option<(u32, usize)> {
+    let c = u32::from(*input.get(pos.checked_sub(1)?)?);
+    if inside_pair(input, pos) {
+        return None;
+    }
+    if (0xDC00..0xE000).contains(&c)
+        && let Some(&l) = pos.checked_sub(2).and_then(|i| input.get(i))
+        && (0xD800..0xDC00).contains(&l)
+    {
+        return Some((0x10000 + ((u32::from(l) - 0xD800) << 10) + (c - 0xDC00), 2));
+    }
+    Some((c, 1))
 }
 
 #[inline(always)]
@@ -598,6 +773,15 @@ fn other_assertion_holds(a: Assertion, input: &[u16], pos: usize) -> bool {
             let after = word_at(input, Some(pos));
             (before != after) == (a == Assertion::Boundary)
         }
+        Assertion::UnicodeBoundary | Assertion::UnicodeNonBoundary => {
+            let word = |i: Option<usize>| {
+                i.and_then(|i| input.get(i))
+                    .is_some_and(|&c| is_word_char_unicode_icase(c))
+            };
+            let before = word(pos.checked_sub(1));
+            let after = word(Some(pos));
+            (before != after) == (a == Assertion::UnicodeBoundary)
+        }
     }
 }
 
@@ -640,6 +824,7 @@ fn search_simple(
     input: &[u16],
     mut start: usize,
     sticky: bool,
+    mut seen: Option<usize>,
 ) -> Option<(usize, usize)> {
     loop {
         if let Some(end) = simple_at(steps, &prog.sets, input, start) {
@@ -648,7 +833,7 @@ fn search_simple(
         if sticky || start >= input.len() {
             return None;
         }
-        start = next_start(prog, input, start + 1, sticky)?;
+        start = next_start(prog, input, start + 1, sticky, &mut seen)?;
     }
 }
 
@@ -660,6 +845,7 @@ fn search_vm(
     input: &[u16],
     mut start: usize,
     sticky: bool,
+    mut seen: Option<usize>,
     regs: &mut [u32],
     stack: &mut Vec<Frame>,
 ) -> Result<Option<(usize, usize)>, Overflow> {
@@ -679,7 +865,7 @@ fn search_vm(
         if sticky || start >= len {
             return Ok(None);
         }
-        match next_start(prog, input, start + 1, sticky) {
+        match next_start(prog, input, start + 1, sticky, &mut seen) {
             Some(next) => start = next,
             None => return Ok(None),
         }
@@ -841,6 +1027,7 @@ fn attempt(
                 greedy: true,
                 back: false,
                 possessive,
+                follow,
             } => {
                 let avail = len.saturating_sub(pos);
                 let limit = if max >= INFINITY {
@@ -856,7 +1043,11 @@ fn attempt(
                     if n > min_n && !possessive {
                         push(
                             stack,
-                            F_GREEDY,
+                            if follow == NO_GUARD {
+                                F_GREEDY
+                            } else {
+                                F_GREEDY_SKIP
+                            },
                             pc as u32 + 1,
                             (pos + min_n) as u32,
                             (pos + n) as u32,
@@ -1037,6 +1228,7 @@ fn rare_step(
             max,
             greedy,
             back,
+            follow,
             ..
         } => {
             let min_n = min as usize;
@@ -1091,18 +1283,41 @@ fn rare_step(
                 };
                 if n == min_n {
                     let np = if back { pos - min_n } else { pos + min_n };
-                    if min < max {
-                        push(stack, F_LAZY, pc as u32, np as u32, min)?;
+                    match lazy_skip(prog, follow, m, max, input, np, min) {
+                        Some((np, count)) => {
+                            if count < max {
+                                push(stack, F_LAZY, pc as u32, np as u32, count)?;
+                            }
+                            Some((pc + 1, np))
+                        }
+                        None => None,
                     }
-                    Some((pc + 1, np))
                 } else {
                     None
                 }
             }
         }
-        Inst::BackRef { group, icase, back } => {
-            back_ref_matches(input, regs, group, icase, back, pos).map(|end| (pc + 1, end))
+        Inst::CodePoint { set, back } => {
+            let read = if back {
+                code_point_before(input, pos)
+            } else {
+                code_point_at(input, pos)
+            };
+            match (read, prog.cp_sets.get(set as usize)) {
+                (Some((c, n)), Some(set)) if set.contains(c) => {
+                    Some((pc + 1, if back { pos - n } else { pos + n }))
+                }
+                _ => None,
+            }
         }
+        Inst::BackRef {
+            group,
+            icase,
+            back,
+            unicode,
+        } => back_ref_matches(input, regs, group, icase, back, unicode, pos)
+            .filter(|&end| !(unicode && inside_pair(input, end)))
+            .map(|end| (pc + 1, end)),
         Inst::LookStart { negative, reg, end } => {
             let height = stack.len() as u32;
             if let Some(slot) = regs.get_mut(reg as usize) {
@@ -1162,8 +1377,33 @@ fn rare_frame(
             clear_regs(regs, f.a, f.b);
             None
         }
+        F_GREEDY_SKIP => {
+            let Some(&Inst::Run { follow, .. }) = prog.insts.get((f.a as usize).wrapping_sub(1))
+            else {
+                return None;
+            };
+            let guards = prog.guards.as_slice();
+            let mut np = f.c;
+            while np > f.b {
+                np -= 1;
+                if allows(guards, follow, input, np as usize) {
+                    if np > f.b {
+                        stack.push(Frame { c: np, ..f });
+                    }
+                    return Some((f.a as usize, np as usize));
+                }
+            }
+            None
+        }
         F_LAZY => {
-            let Some(&Inst::Run { m, max, back, .. }) = prog.insts.get(f.a as usize) else {
+            let Some(&Inst::Run {
+                m,
+                max,
+                back,
+                follow,
+                ..
+            }) = prog.insts.get(f.a as usize)
+            else {
                 return None;
             };
             let sets = prog.sets.as_slice();
@@ -1177,8 +1417,7 @@ fn rare_frame(
                     .filter(|&&c| unit_matches(sets, m, c))
                     .map(|_| cur + 1)
             };
-            let np = next?;
-            let count = count + 1;
+            let (np, count) = lazy_skip(prog, follow, m, max, input, next?, count + 1)?;
             if count < max {
                 stack.push(Frame {
                     kind: F_LAZY,
@@ -1191,6 +1430,44 @@ fn rare_frame(
         }
         _ => None,
     }
+}
+
+/// Where a lazy forward run at `pos` after `count` units next lets the way
+/// on try, as few units on as its `follow` guard allows: the position and
+/// the count there, or `None` when it cannot get to one.
+#[inline]
+fn lazy_skip(
+    prog: &Program,
+    follow: u32,
+    m: Unit,
+    max: u32,
+    input: &[u16],
+    pos: usize,
+    count: u32,
+) -> Option<(usize, u32)> {
+    let Some(guard) = prog.guards.get(follow as usize) else {
+        return Some((pos, count));
+    };
+    let sets = prog.sets.as_slice();
+    let rest = input.get(pos..).unwrap_or_default();
+    let window = rest
+        .get(..max.saturating_sub(count) as usize)
+        .unwrap_or(rest);
+    let stop = |c: u16| guard.first.contains(c);
+    let taken = match m {
+        Unit::Set(id) => {
+            let set = sets.get(id as usize)?;
+            window.iter().position(|&c| stop(c) || !set.contains(c))
+        }
+        _ => window
+            .iter()
+            .position(|&c| stop(c) || !unit_matches(sets, m, c)),
+    }
+    .unwrap_or(window.len());
+    let at = pos + taken;
+    guard
+        .allows(input, at)
+        .then_some((at, count + taken as u32))
 }
 
 /// Undoes frames down to `height` (a negative lookaround whose body
@@ -1210,12 +1487,14 @@ fn unwind_to(regs: &mut [u32], stack: &mut Vec<Frame>, height: usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn back_ref_matches(
     input: &[u16],
     regs: &[u32],
     group: u32,
     icase: bool,
     back: bool,
+    unicode: bool,
     pos: usize,
 ) -> Option<usize> {
     let s = reg(regs, 2 * group);
@@ -1231,13 +1510,28 @@ fn back_ref_matches(
         (pos, pos.checked_add(n)?)
     };
     let here = input.get(from..from + n)?;
-    let same = if icase {
+    let same = if !icase {
+        captured == here
+    } else if unicode {
+        same_folded(captured, here)
+    } else {
         captured
             .iter()
             .zip(here)
             .all(|(&a, &b)| a == b || canonicalize(a) == canonicalize(b))
-    } else {
-        captured == here
     };
     same.then_some(end)
+}
+
+/// Whether two texts of the same length are the same code points up to
+/// Unicode mode's case folding.
+fn same_folded(a: &[u16], b: &[u16]) -> bool {
+    let mut i = 0;
+    while let Some((x, n)) = code_point_at(a, i) {
+        match code_point_at(b, i) {
+            Some((y, m)) if m == n && (x == y || fold(x) == fold(y)) => i += n,
+            _ => return false,
+        }
+    }
+    true
 }

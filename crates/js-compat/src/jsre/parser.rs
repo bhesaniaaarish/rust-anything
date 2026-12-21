@@ -1,14 +1,16 @@
 //! Pattern parser: a port of V8's `RegExpParserImpl` (src/regexp/regexp-parser.cc,
-//! V8 13.6 as shipped in Node 24) restricted to non-Unicode mode. The control
-//! flow follows V8 closely so that the same patterns are accepted, the same
-//! Annex B fallbacks apply and the first error reported is the one V8 reports.
+//! V8 13.6 as shipped in Node 24) without the `v` flag. The control flow
+//! follows V8 closely so that the same patterns are accepted, the same Annex B
+//! fallbacks apply outside Unicode mode and the first error reported is the
+//! one V8 reports.
 //!
 //! The result is an arena of [`Node`]s; flags that modifiers (`(?i:...)`) can
 //! change are resolved here, per node.
 
 use super::unicode::{
-    DIGIT_RANGES, LINE_TERMINATOR_RANGES, SPACE_RANGES, WORD_RANGES, is_identifier_part,
-    is_identifier_start, negate_ranges, normalize_ranges,
+    DIGIT_RANGES, LINE_TERMINATOR_RANGES, MAX_CP, SPACE_RANGES, WORD_RANGES, close_over_cps,
+    is_identifier_part, is_identifier_start, negate_cps, negate_ranges, normalize_cps,
+    normalize_ranges, property, widen,
 };
 
 /// V8's `RegExpTree::kInfinity`: quantifier bounds saturate here.
@@ -21,7 +23,7 @@ const MAX_CAPTURES: u32 = 32767;
 const END: u32 = 1 << 21;
 
 /// The reasons V8 gives in "Invalid regular expression: /src/flags: reason"
-/// that can occur without the `u`/`v` flags.
+/// that can occur without the `v` flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ParseError {
     UnterminatedGroup,
@@ -43,6 +45,12 @@ pub(super) enum ParseError {
     InvalidEscape,
     UnterminatedCharacterClass,
     OutOfOrderCharacterClass,
+    InvalidDecimalEscape,
+    InvalidPropertyName,
+    InvalidClassPropertyName,
+    InvalidCharacterClass,
+    LoneQuantifierBrackets,
+    IncompleteQuantifier,
 }
 
 impl ParseError {
@@ -67,6 +75,12 @@ impl ParseError {
             ParseError::InvalidEscape => "Invalid escape",
             ParseError::UnterminatedCharacterClass => "Unterminated character class",
             ParseError::OutOfOrderCharacterClass => "Range out of order in character class",
+            ParseError::InvalidDecimalEscape => "Invalid decimal escape",
+            ParseError::InvalidPropertyName => "Invalid property name",
+            ParseError::InvalidClassPropertyName => "Invalid property name in character class",
+            ParseError::InvalidCharacterClass => "Invalid character class",
+            ParseError::LoneQuantifierBrackets => "Lone quantifier brackets",
+            ParseError::IncompleteQuantifier => "Incomplete quantifier",
         }
     }
 }
@@ -87,6 +101,11 @@ pub(super) enum Assertion {
     EndOfLine,
     Boundary,
     NonBoundary,
+    /// `\b` with the `u` and `i` flags, where U+017F and U+212A are word
+    /// characters too.
+    UnicodeBoundary,
+    /// `\B` with the `u` and `i` flags.
+    UnicodeNonBoundary,
 }
 
 pub(super) type NodeId = usize;
@@ -104,6 +123,12 @@ pub(super) enum Node {
         ranges: Vec<(u16, u16)>,
         negated: bool,
         icase: bool,
+    },
+    /// One code point of sorted, merged ranges (Unicode mode, case folding
+    /// and negation already applied): a surrogate pair is one code point, a
+    /// surrogate is one only when it is not part of a pair.
+    CodePoints {
+        ranges: Vec<(u32, u32)>,
     },
     Assert(Assertion),
     Seq(Vec<NodeId>),
@@ -149,6 +174,8 @@ pub(super) struct Ast {
     pub(super) capture_count: u32,
     /// `(name, capture index)` for every named group, sorted by index.
     pub(super) named: Vec<(Vec<u16>, u32)>,
+    /// Unicode mode (the `u` flag).
+    pub(super) unicode: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,6 +227,7 @@ struct Parser<'a> {
     current: u32,
     next_pos: usize,
     has_more: bool,
+    unicode: bool,
     force_unicode: bool,
     error: Option<ParseError>,
     captures_started: u32,
@@ -273,12 +301,13 @@ fn push_code_unit(v: &mut Vec<u16>, c: u32) {
     }
 }
 
-pub(super) fn parse(input: &[u16], flags: ModFlags) -> Result<Ast, ParseError> {
+pub(super) fn parse(input: &[u16], flags: ModFlags, unicode: bool) -> Result<Ast, ParseError> {
     let mut p = Parser {
         input,
         current: END,
         next_pos: 0,
         has_more: true,
+        unicode,
         force_unicode: false,
         error: None,
         captures_started: 0,
@@ -311,6 +340,7 @@ pub(super) fn parse(input: &[u16], flags: ModFlags) -> Result<Ast, ParseError> {
                 root,
                 capture_count: p.captures_started,
                 named,
+                unicode,
             });
         }
     }
@@ -325,7 +355,7 @@ impl Parser<'_> {
     }
 
     fn is_unicode_mode(&self) -> bool {
-        self.force_unicode
+        self.unicode || self.force_unicode
     }
 
     /// V8's `ReadNext`: (character, position after it).
@@ -417,6 +447,7 @@ impl Parser<'_> {
         let (min, max, caps) = match &node {
             Node::Empty | Node::Assert(_) => (0, 0, NO_CAPS),
             Node::Char { .. } | Node::Class { .. } => (1, 1, NO_CAPS),
+            Node::CodePoints { .. } => (1, 2, NO_CAPS),
             Node::Seq(items) => {
                 let mut min = 0;
                 let mut max = 0;
@@ -465,10 +496,63 @@ impl Parser<'_> {
     }
 
     fn add_char(&mut self, b: &mut Builder, c: u32) {
+        if self.unicode {
+            self.add_code_points(b, vec![(c, c)], false);
+            return;
+        }
         b.pending_empty = false;
         let icase = b.flags.ignore_case;
         let id = self.new_node(Node::Char { c: c as u16, icase });
         b.terms.push(id);
+    }
+
+    /// Adds one code point of `ranges` (Unicode mode): a code unit matcher
+    /// when no surrogate and nothing above U+FFFF can match.
+    fn add_code_points(&mut self, b: &mut Builder, mut ranges: Vec<(u32, u32)>, negated: bool) {
+        b.pending_empty = false;
+        normalize_cps(&mut ranges);
+        if b.flags.ignore_case {
+            ranges = close_over_cps(&ranges);
+        }
+        if negated {
+            ranges = negate_cps(&ranges);
+        }
+        let units = ranges
+            .iter()
+            .all(|&(lo, hi)| hi <= 0xFFFF && (hi < 0xD800 || lo > 0xDFFF));
+        let node = match ranges.as_slice() {
+            &[(lo, hi)] if units && lo == hi => Node::Char {
+                c: lo as u16,
+                icase: false,
+            },
+            _ if units => Node::Class {
+                ranges: ranges
+                    .iter()
+                    .map(|&(lo, hi)| (lo as u16, hi as u16))
+                    .collect(),
+                negated: false,
+                icase: false,
+            },
+            _ => Node::CodePoints { ranges },
+        };
+        let id = self.new_node(node);
+        b.terms.push(id);
+    }
+
+    /// The ranges of `\d \D \s \S \w \W` in Unicode mode, where `\w` with
+    /// the `i` flag holds every code point that matches a word character.
+    fn unicode_class_escape(escape: u32, icase: bool) -> Vec<(u32, u32)> {
+        let base = match escape {
+            0x64 | 0x44 => widen(DIGIT_RANGES),
+            0x73 | 0x53 => widen(SPACE_RANGES),
+            _ if icase => close_over_cps(&widen(WORD_RANGES)),
+            _ => widen(WORD_RANGES),
+        };
+        if matches!(escape, 0x44 | 0x53 | 0x57) {
+            negate_cps(&base)
+        } else {
+            base
+        }
     }
 
     fn add_class(&mut self, b: &mut Builder, mut ranges: Vec<(u16, u16)>, negated: bool) {
@@ -531,10 +615,13 @@ impl Parser<'_> {
             return false;
         };
         match &self.nodes[atom] {
-            Node::Char { .. } | Node::Class { .. } => {}
+            Node::Char { .. } | Node::Class { .. } | Node::CodePoints { .. } => {}
             node => {
-                if let Node::Look { behind: true, .. } = node {
-                    // Lookbehinds are not quantifiable.
+                if let Node::Look { behind, .. } = node
+                    && (*behind || self.unicode)
+                {
+                    // Lookbehinds are not quantifiable, nor any lookaround in
+                    // Unicode mode.
                     return false;
                 }
                 if self.max_match[atom] == 0 {
@@ -669,9 +756,18 @@ impl Parser<'_> {
                 0x2E /* '.' */ => {
                     self.advance();
                     let top = stack.last_mut()?;
-                    let ranges =
-                        if top.builder.flags.dot_all { vec![(0, 0xFFFF)] } else { negate_ranges(LINE_TERMINATOR_RANGES) };
-                    self.add_class(&mut top.builder, ranges, false);
+                    if self.unicode {
+                        let ranges = if top.builder.flags.dot_all {
+                            vec![(0, MAX_CP)]
+                        } else {
+                            negate_cps(&widen(LINE_TERMINATOR_RANGES))
+                        };
+                        self.add_code_points(&mut top.builder, ranges, false);
+                    } else {
+                        let ranges =
+                            if top.builder.flags.dot_all { vec![(0, 0xFFFF)] } else { negate_ranges(LINE_TERMINATOR_RANGES) };
+                        self.add_class(&mut top.builder, ranges, false);
+                    }
                 }
                 0x28 /* '(' */ => {
                     let top = stack.last()?;
@@ -680,9 +776,15 @@ impl Parser<'_> {
                     continue;
                 }
                 0x5B /* '[' */ => {
-                    let (ranges, negated) = self.parse_character_class(&stack)?;
+                    let icase = stack.last()?.builder.flags.ignore_case;
+                    let (ranges, negated) = self.parse_character_class(icase)?;
                     let top = stack.last_mut()?;
-                    self.add_class(&mut top.builder, ranges, negated);
+                    if self.unicode {
+                        self.add_code_points(&mut top.builder, ranges, negated);
+                    } else {
+                        let ranges = ranges.iter().map(|&(lo, hi)| (lo as u16, hi as u16)).collect();
+                        self.add_class(&mut top.builder, ranges, negated);
+                    }
                 }
                 0x5C /* '\\' */ => {
                     let next = self.next();
@@ -703,6 +805,9 @@ impl Parser<'_> {
                                     let top = stack.last_mut()?;
                                     self.add_atom(&mut top.builder, id);
                                 }
+                            } else if self.unicode {
+                                self.report_error(ParseError::InvalidEscape);
+                                return None;
                             } else {
                                 let first_digit = self.next();
                                 let top = stack.last_mut()?;
@@ -718,35 +823,52 @@ impl Parser<'_> {
                         }
                         0x30 /* '0' */ => {
                             self.advance();
+                            if self.unicode && is_decimal_digit(self.next()) {
+                                self.report_error(ParseError::InvalidDecimalEscape);
+                                return None;
+                            }
                             let octal = self.parse_octal_literal();
                             let top = stack.last_mut()?;
                             self.add_char(&mut top.builder, octal);
                         }
-                        0x62 /* 'b' */ => {
+                        0x62 | 0x42 /* 'b' 'B' */ => {
                             self.advance_by(2);
                             let top = stack.last_mut()?;
-                            self.add_assertion(&mut top.builder, Assertion::Boundary);
-                            continue;
-                        }
-                        0x42 /* 'B' */ => {
-                            self.advance_by(2);
-                            let top = stack.last_mut()?;
-                            self.add_assertion(&mut top.builder, Assertion::NonBoundary);
+                            let a = match (next == 0x62, self.unicode && top.builder.flags.ignore_case) {
+                                (true, false) => Assertion::Boundary,
+                                (false, false) => Assertion::NonBoundary,
+                                (true, true) => Assertion::UnicodeBoundary,
+                                (false, true) => Assertion::UnicodeNonBoundary,
+                            };
+                            self.add_assertion(&mut top.builder, a);
                             continue;
                         }
                         0x64 | 0x44 | 0x73 | 0x53 | 0x77 | 0x57 /* d D s S w W */ => {
-                            let ranges = class_escape_ranges(next);
                             self.advance_by(2);
                             let top = stack.last_mut()?;
-                            self.add_class(&mut top.builder, ranges, false);
+                            if self.unicode {
+                                let ranges = Self::unicode_class_escape(next, top.builder.flags.ignore_case);
+                                self.add_code_points(&mut top.builder, ranges, false);
+                            } else {
+                                self.add_class(&mut top.builder, class_escape_ranges(next), false);
+                            }
                         }
-                        0x70 | 0x50 /* p P: not a property escape without /u */ => {
+                        0x70 | 0x50 /* p P */ => {
                             self.advance_by(2);
-                            let top = stack.last_mut()?;
-                            self.add_char(&mut top.builder, next);
+                            if self.unicode {
+                                let Some(ranges) = self.parse_property(next == 0x50) else {
+                                    self.report_error(ParseError::InvalidPropertyName);
+                                    return None;
+                                };
+                                let top = stack.last_mut()?;
+                                self.add_code_points(&mut top.builder, ranges, false);
+                            } else {
+                                let top = stack.last_mut()?;
+                                self.add_char(&mut top.builder, next);
+                            }
                         }
                         _ => {
-                            if next == ch(b'k') && self.has_named_captures(InClass::No) {
+                            if next == ch(b'k') && (self.unicode || self.has_named_captures(InClass::No)) {
                                 self.advance_by(2);
                                 if !self.parse_named_back_reference(&mut stack) {
                                     return None;
@@ -767,9 +889,17 @@ impl Parser<'_> {
                         self.report_error(ParseError::NothingToRepeat);
                         return None;
                     }
+                    if self.unicode {
+                        self.report_error(ParseError::LoneQuantifierBrackets);
+                        return None;
+                    }
                     let top = stack.last_mut()?;
                     self.add_char(&mut top.builder, c);
                     self.advance();
+                }
+                0x7D | 0x5D /* '}' ']' */ if self.unicode => {
+                    self.report_error(ParseError::LoneQuantifierBrackets);
+                    return None;
                 }
                 _ => {
                     // Includes '}' and ']' (Annex B).
@@ -800,6 +930,10 @@ impl Parser<'_> {
                             return None;
                         }
                         (min, max)
+                    }
+                    None if self.unicode => {
+                        self.report_error(ParseError::IncompleteQuantifier);
+                        return None;
                     }
                     None => continue,
                 },
@@ -1339,6 +1473,10 @@ impl Parser<'_> {
                     self.advance_by(2);
                     return control_letter & 0x1F;
                 }
+                if self.unicode {
+                    self.report_error(ParseError::InvalidUnicodeEscape);
+                    return 0;
+                }
                 if in_class == InClass::Yes
                     && (is_decimal_digit(control_letter) || control_letter == ch(b'_'))
                 {
@@ -1352,11 +1490,21 @@ impl Parser<'_> {
                 self.advance();
                 return 0;
             }
-            0x30..=0x37 => return self.parse_octal_literal(),
+            0x30..=0x37 => {
+                if self.unicode {
+                    self.report_error(ParseError::InvalidDecimalEscape);
+                    return 0;
+                }
+                return self.parse_octal_literal();
+            }
             0x78 /* 'x' */ => {
                 self.advance();
                 if let Some(v) = self.parse_hex_escape(2) {
                     return v;
+                }
+                if self.unicode {
+                    self.report_error(ParseError::InvalidEscape);
+                    return 0;
                 }
                 return ch(b'x');
             }
@@ -1365,11 +1513,40 @@ impl Parser<'_> {
                 if let Some(v) = self.parse_unicode_escape() {
                     return v;
                 }
+                if self.unicode {
+                    self.report_error(ParseError::InvalidUnicodeEscape);
+                    return 0;
+                }
                 return ch(b'u');
             }
             _ => {}
         }
         // IdentityEscape.
+        if self.unicode {
+            let syntax = matches!(
+                c,
+                0x5E | 0x24
+                    | 0x5C
+                    | 0x2E
+                    | 0x2A
+                    | 0x2B
+                    | 0x3F
+                    | 0x28
+                    | 0x29
+                    | 0x5B
+                    | 0x5D
+                    | 0x7B
+                    | 0x7D
+                    | 0x7C
+                    | 0x2F
+            );
+            if syntax || (in_class == InClass::Yes && c == ch(b'-')) {
+                self.advance();
+                return c;
+            }
+            self.report_error(ParseError::InvalidEscape);
+            return 0;
+        }
         self.advance();
         if c == ch(b'k') && self.has_named_captures(in_class) {
             self.report_error(ParseError::InvalidEscape);
@@ -1379,19 +1556,20 @@ impl Parser<'_> {
     }
 
     /// V8's `ParseCharacterClass` (without `/v`); the parser is on `[`.
-    fn parse_character_class(&mut self, _stack: &[State]) -> Option<(Vec<(u16, u16)>, bool)> {
+    /// The ranges are code points in Unicode mode, code units otherwise.
+    fn parse_character_class(&mut self, icase: bool) -> Option<(Vec<(u32, u32)>, bool)> {
         self.advance();
         let mut negated = false;
         if self.current() == ch(b'^') {
             negated = true;
             self.advance();
         }
-        let mut ranges: Vec<(u16, u16)> = Vec::new();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
         if self.current() == ch(b']') {
             self.advance();
             return Some((ranges, negated));
         }
-        self.parse_class_ranges(&mut ranges);
+        self.parse_class_ranges(&mut ranges, icase);
         if self.failed() {
             return None;
         }
@@ -1404,9 +1582,9 @@ impl Parser<'_> {
     }
 
     /// V8's `ParseClassRanges`.
-    fn parse_class_ranges(&mut self, ranges: &mut Vec<(u16, u16)>) {
+    fn parse_class_ranges(&mut self, ranges: &mut Vec<(u32, u32)>, icase: bool) {
         while self.has_more && self.current() != ch(b']') {
-            let (char_1, is_class_1) = self.parse_class_escape(ranges);
+            let (char_1, is_class_1) = self.parse_class_escape(ranges, icase);
             if self.failed() {
                 return;
             }
@@ -1416,22 +1594,26 @@ impl Parser<'_> {
                     break;
                 } else if self.current() == ch(b']') {
                     if !is_class_1 {
-                        ranges.push((char_1 as u16, char_1 as u16));
+                        ranges.push((char_1, char_1));
                     }
                     ranges.push((0x2D, 0x2D));
                     break;
                 }
-                let (char_2, is_class_2) = self.parse_class_escape(ranges);
+                let (char_2, is_class_2) = self.parse_class_escape(ranges, icase);
                 if self.failed() {
                     return;
                 }
                 if is_class_1 || is_class_2 {
+                    if self.unicode {
+                        self.report_error(ParseError::InvalidCharacterClass);
+                        return;
+                    }
                     if !is_class_1 {
-                        ranges.push((char_1 as u16, char_1 as u16));
+                        ranges.push((char_1, char_1));
                     }
                     ranges.push((0x2D, 0x2D));
                     if !is_class_2 {
-                        ranges.push((char_2 as u16, char_2 as u16));
+                        ranges.push((char_2, char_2));
                     }
                     continue;
                 }
@@ -1439,16 +1621,16 @@ impl Parser<'_> {
                     self.report_error(ParseError::OutOfOrderCharacterClass);
                     return;
                 }
-                ranges.push((char_1 as u16, char_2 as u16));
+                ranges.push((char_1, char_2));
             } else if !is_class_1 {
-                ranges.push((char_1 as u16, char_1 as u16));
+                ranges.push((char_1, char_1));
             }
         }
     }
 
     /// V8's `ParseClassEscape`: a class escape is added to `ranges`,
     /// otherwise the character is returned (`(char, false)`).
-    fn parse_class_escape(&mut self, ranges: &mut Vec<(u16, u16)>) -> (u32, bool) {
+    fn parse_class_escape(&mut self, ranges: &mut Vec<(u32, u32)>, icase: bool) -> (u32, bool) {
         if self.current() != ch(b'\\') {
             let c = self.current();
             self.advance();
@@ -1465,14 +1647,59 @@ impl Parser<'_> {
                 return (0, false);
             }
             0x64 | 0x44 | 0x73 | 0x53 | 0x77 | 0x57 => {
-                ranges.extend(class_escape_ranges(next));
+                if self.unicode {
+                    ranges.extend(Self::unicode_class_escape(next, icase));
+                } else {
+                    ranges.extend(widen(&class_escape_ranges(next)));
+                }
                 self.advance_by(2);
+                return (0, true);
+            }
+            0x70 | 0x50 if self.unicode => {
+                self.advance_by(2);
+                match self.parse_property(next == 0x50) {
+                    Some(set) => ranges.extend(set),
+                    None => self.report_error(ParseError::InvalidClassPropertyName),
+                }
                 return (0, true);
             }
             _ => {}
         }
         let c = self.parse_character_escape(InClass::Yes);
         (c, false)
+    }
+
+    /// V8's `ParsePropertyClassName` and `AddPropertyClassRange`; the parser
+    /// is after `\p` or `\P`. `None` for every error, which V8 reports as an
+    /// invalid property name.
+    fn parse_property(&mut self, negate: bool) -> Option<Vec<(u32, u32)>> {
+        if self.current() != ch(b'{') {
+            return None;
+        }
+        let is_name_char =
+            |c: u32| c < 0x80 && (c as u8 == b'_' || (c as u8).is_ascii_alphanumeric());
+        let mut name = String::new();
+        let mut value: Option<String> = None;
+        self.advance();
+        while self.current() != ch(b'}') {
+            let c = self.current();
+            if c == ch(b'=') && value.is_none() {
+                value = Some(String::new());
+            } else if is_name_char(c) && self.has_next() {
+                let part = value.as_mut().unwrap_or(&mut name);
+                part.push(char::from(c as u8));
+            } else {
+                return None;
+            }
+            self.advance();
+        }
+        self.advance();
+        let set = property(&name, value.as_deref())?;
+        Some(if negate {
+            negate_cps(set)
+        } else {
+            set.to_vec()
+        })
     }
 }
 

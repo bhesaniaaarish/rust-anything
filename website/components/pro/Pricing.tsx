@@ -41,7 +41,7 @@ function Benefits({ items }: { items: string[] }) {
 
 export default function Pricing() {
   return (
-    <section aria-labelledby="pricing-title" className="group">
+    <section id="pricing" aria-labelledby="pricing-title" className="group scroll-mt-24">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 id="pricing-title" className="font-display text-xl font-semibold tracking-tight sm:text-2xl">
@@ -120,10 +120,10 @@ export default function Pricing() {
             <div id="checkout-terms" className="text-sm leading-relaxed text-muted">
               <p className="group-has-[#yearly:checked]:hidden">
                 Polar applies <strong>{LAUNCH.code}</strong> automatically for the first 100 monthly subscribers.
-                Keep ${LAUNCH.monthly}/month while subscribed. Check your total before paying.
+                Keep ${LAUNCH.monthly}/month while subscribed. That’s ${12 * LAUNCH.monthly} over 12 months before tax. Confirm at checkout.
               </p>
               <p className="hidden group-has-[#yearly:checked]:block">
-                Billed ${PRO.yearly} annually. The launch offer is monthly only.
+                Billed ${PRO.yearly} annually. Twelve regular monthly payments total ${12 * PRO.monthly}. If eligible, staying on the monthly launch rate costs ${12 * LAUNCH.monthly} over 12 months. All totals before tax.
               </p>
             </div>
           </section>

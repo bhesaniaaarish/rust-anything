@@ -1520,6 +1520,65 @@ fn joined_runs(scan: &Scan) -> Vec<(usize, String)> {
     out
 }
 
+/// Runs of string literals that the code joins into one string: with `+` (`String::from("a") +
+/// "b"`), as the arguments of `concat!`, or as the elements of an array that is `.concat()`ed.
+/// Unlike `joined_runs`, which also reads a table's neighbouring values, a comma alone does not
+/// join two literals here, so `("ca", "ses.jsonl")` is two strings.
+fn split_names(scan: &Scan) -> Vec<(usize, String)> {
+    let (Ok(plus), Ok(comma), Ok(opens), Ok(concatenated)) = (
+        regex::Regex::new(
+            r"^(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*\+(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*$",
+        ),
+        regex::Regex::new(r"^\s*,\s*$"),
+        regex::Regex::new(r"(?:(\bconcat\s*!\s*[(\[{])|\[)\s*$"),
+        regex::Regex::new(r"^\s*,?\s*\](?:\s*\))*\s*\.\s*concat\s*\(\s*\)"),
+    ) else {
+        return Vec::new();
+    };
+    let at: Vec<usize> = scan.code.match_indices("\"\"").map(|(i, _)| i).collect();
+    if at.len() != scan.strings.len() {
+        return Vec::new();
+    }
+    let gap = |k: usize| &scan.code[at[k] + 2..at[k + 1]];
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k + 1 < at.len() {
+        let by_plus = plus.is_match(gap(k));
+        if !by_plus && !comma.is_match(gap(k)) {
+            k += 1;
+            continue;
+        }
+        let linked = |j: usize| {
+            if by_plus {
+                plus.is_match(gap(j))
+            } else {
+                comma.is_match(gap(j))
+            }
+        };
+        let mut end = k + 1;
+        while end + 1 < at.len() && linked(end) {
+            end += 1;
+        }
+        let joins = by_plus
+            || opens.captures(&scan.code[..at[k]]).is_some_and(|c| {
+                c.get(1).is_some() || concatenated.is_match(&scan.code[at[end] + 2..])
+            });
+        if joins {
+            let joined: String = scan.strings[k..=end]
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect();
+            out.push((scan.strings[k].0, joined));
+            k = end + 1;
+        } else {
+            // The last literal of a comma run that joins nothing may start a `+` run:
+            // `f("a", "ca" + "ses.jsonl")`.
+            k = end;
+        }
+    }
+    out
+}
+
 /// A format string as a pattern its output matches: `hello {}` and `hello {name:>5}` become
 /// `^hello .*$`. `None` when it has no placeholder or too little fixed text to say anything.
 fn format_pattern(s: &str) -> Option<(regex::Regex, String)> {
@@ -1683,6 +1742,16 @@ fn literals_check_with(
                         .min()
                 {
                     note(format!("s{hit}"), show(hit), *line);
+                }
+            }
+        }
+        // A name split over literals (`concat!("ca", "ses.jsonl")`) is still the recording. Only
+        // literals the code joins into one string count: two elements of a tuple are not a name.
+        for (line, joined) in split_names(&scan) {
+            if RECORDING_FILES.iter().any(|f| joined.contains(f)) {
+                let at = format!("{name}:{line}");
+                if !reads.contains(&at) {
+                    reads.push(at);
                 }
             }
         }
@@ -2431,6 +2500,9 @@ pub struct GateOutcome {
     /// What the verdict leaned on besides the checks: a legacy recording, an `--accept-*` flag,
     /// the `// recorded-literal:` and `// INFALLIBLE:` marks in the code. Also in the audit log.
     pub notes: Vec<String>,
+    /// The repository whose recorded app cases this gate replayed, for a port translated by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_port: Option<PathBuf>,
 }
 
 /// What a caller says out loud to get past a check that fails closed. Each is printed in the
@@ -2455,6 +2527,9 @@ pub struct GateOptions {
     /// `--accept-missing-baseline REASON`: the tests baseline is gone although the last gate here
     /// passed, for this reason.
     pub accept_missing_baseline: Option<String>,
+    /// `--build COMMAND`: for a port translated by hand, the build `app replay` runs against the
+    /// recorded cases; the last full `app replay --build` that passed when `None`.
+    pub build: Option<String>,
     pub trust: crate::guard::Trust,
 }
 
@@ -2468,6 +2543,7 @@ impl Default for GateOptions {
             held_out_seed: None,
             accept_known_failures: None,
             accept_missing_baseline: None,
+            build: None,
             trust: crate::guard::Trust::default(),
         }
     }
@@ -2591,6 +2667,13 @@ pub fn gate_with(
             .is_none_or(|r| !r.trim().is_empty()),
         "--accept-missing-baseline needs a reason: why the tests baseline is gone"
     );
+    let app = app_port(crate_dir);
+    let crate_dir = app.as_ref().map_or(crate_dir, |(_, krate)| krate.as_path());
+    anyhow::ensure!(
+        app.is_none() || node_args.is_empty(),
+        "--node-arg is for a unit's bindings: a port translated by hand replays its recorded \
+         cases with --build"
+    );
     if !node_args.is_empty()
         && let Ok(manifest) = Manifest::load(crate_dir)
     {
@@ -2604,8 +2687,14 @@ pub fn gate_with(
         .unwrap_or(true);
     let before = crate::state::gate_source_id(crate_dir, had_lockfile).ok();
     let stamp = crate::state::Stamp::receipt(crate_dir, "gate");
-    let mut outcome = run(crate_dir, node_args, opts)?;
-    let repo = crate::rules::repo_of(crate_dir);
+    let mut outcome = match &app {
+        Some((repo, krate)) => app_checks(repo, krate, opts)?,
+        None => run(crate_dir, node_args, opts)?,
+    };
+    let repo = app.as_ref().map_or_else(
+        || crate::rules::repo_of(crate_dir),
+        |(repo, _)| repo.clone(),
+    );
     for c in &mut outcome.checks {
         c.detail = crate::state::relative_to_repo(&c.detail, &repo);
         if let Some(fix) = &mut c.fix {
@@ -3284,11 +3373,370 @@ fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<Gate
     })
 }
 
+const BUILD_FOR_APP_PORTS: &str = "--build is for a port translated by hand, whose recorded \
+     app cases gate replays: this crate is checked through its bindings";
+
+/// Why the `held-out` claim of an app port's gate did not run.
+pub(crate) const APP_HELD_OUT: &str = "an app port's gate replays its recorded cases only";
+
+/// `dir` as a port translated by hand ([`crate::app::port_crate`]): its crate at `rust/`, or the
+/// repository above it. The repository and the crate.
+fn app_port(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    if dir.join(crate::bridge::MANIFEST).symlink_metadata().is_ok() {
+        return None;
+    }
+    let dir = std::path::absolute(dir).ok()?;
+    if let Some(krate) = crate::app::port_crate(&dir) {
+        return Some((dir, krate));
+    }
+    let repo = dir.parent()?;
+    crate::app::port_crate(repo)
+        .filter(|krate| *krate == dir)
+        .map(|krate| (repo.to_path_buf(), krate))
+}
+
+/// The refusal for a folder with no `rust-anything.json` whose repository has recorded app cases
+/// but no crate at `rust/` yet: `bridge` is not the next step there.
+fn app_cases_without_crate(dir: &Path) -> Option<String> {
+    if dir.join(crate::bridge::MANIFEST).symlink_metadata().is_ok() {
+        return None;
+    }
+    let dir = std::path::absolute(dir).ok()?;
+    let repo = if dir.file_name().is_some_and(|n| n == "rust") && dir.join("app-cases").is_dir() {
+        dir.parent()?
+    } else {
+        dir.as_path()
+    };
+    let cases = repo.join(crate::app::CASES_DIR);
+    let krate = repo.join("rust");
+    let front_door = repo
+        .join(crate::front_door::APP_DIR)
+        .join(crate::front_door::STATE_FILE);
+    if crate::app::cases_dir(repo) != cases
+        || !cases.is_dir()
+        || krate.join("Cargo.toml").symlink_metadata().is_ok()
+        || front_door.symlink_metadata().is_ok()
+    {
+        return None;
+    }
+    Some(format!(
+        "no {} in {} and no crate at {}: the recorded app cases in {} are checked with \
+         `rust-anything app replay {} --build <command>`, and gate checks a port translated by \
+         hand once its crate is at {}",
+        crate::bridge::MANIFEST,
+        dir.display(),
+        krate.join("Cargo.toml").display(),
+        cases.display(),
+        crate::app::cli_path(repo),
+        krate.display()
+    ))
+}
+
+/// The gate of a port translated by hand and checked against the app's recorded cases, which
+/// has no `rust-anything.json`: the Rust checks a lifted unit gets that need no manifest,
+/// `app replay` of every recorded case against the port's build, and `obligations --check` when
+/// the repository keeps obligations.
+fn app_checks(repo: &Path, crate_dir: &Path, opts: &GateOptions) -> Result<GateOutcome> {
+    let target = crate::cache::target_for(crate_dir)?.dir;
+    let mut checks = rust_checks(crate_dir, &target);
+    checks.extend(timed_if(|| lockfile_check(crate_dir)));
+    checks.extend(timed_if(|| advisories_check(crate_dir)));
+    checks.push(timed(|| app_stubs_check(crate_dir)));
+    let mut notes = Vec::new();
+    let (guard, opts) = crate::guard::check(crate_dir, opts, &mut notes);
+    checks.extend(guard);
+    let opts = &opts;
+    add_anneal(crate_dir, &mut checks, &mut notes);
+    checks.push(timed(|| tests_check(crate_dir)));
+    if tests_baseline(crate_dir).is_none() && last_gate_passed_here(crate_dir) {
+        checks.extend(missing_baseline_check(crate_dir, opts, &mut notes));
+    }
+    let mut sent = 0;
+    emit(crate_dir, &checks, &mut sent);
+    let mut comparison = crate::recording::Loosening::default();
+    if let Ok(Some(config)) = crate::app::Config::load(repo) {
+        comparison.float_tolerance = config.float_tolerance;
+        notes.extend(app_loosening_note(&config));
+    }
+    let started = Instant::now();
+    let (replay, cases) = app_replay_check(repo, crate_dir, opts.build.as_deref());
+    checks.push(replay.took(started));
+    checks.extend(timed_if(|| obligations_check(repo)));
+    emit(crate_dir, &checks, &mut sent);
+    add_fixes(&mut checks, crate_dir);
+    let passed = checks.iter().all(|c| c.passed);
+    if passed {
+        save_tests_baseline(crate_dir)?;
+    }
+    Ok(GateOutcome {
+        passed,
+        checks,
+        cases,
+        comparison,
+        notes,
+        app_port: Some(repo.to_path_buf()),
+        ..GateOutcome::default()
+    })
+}
+
+/// What `app replay` compares less than byte for byte, as `app record` saved it.
+fn app_loosening_note(config: &crate::app::Config) -> Option<String> {
+    let mut parts = Vec::new();
+    let normalizers: Vec<&str> = config
+        .normalize
+        .iter()
+        .map(String::as_str)
+        .chain(config.normalizers.keys().map(String::as_str))
+        .collect();
+    if !normalizers.is_empty() {
+        parts.push(format!("normalizers {}", normalizers.join(", ")));
+    }
+    if !config.unordered.is_empty() {
+        parts.push(format!(
+            "lines in any order in {}",
+            crate::report::count(config.unordered.len(), "case")
+        ));
+    }
+    if !config.stderr.is_exact() {
+        parts.push("standard error of a failed run by presence only".into());
+    }
+    (!parts.is_empty()).then(|| format!("app replay compares with {}", parts.join("; ")))
+}
+
+/// `app replay` of every recorded case against the port's build: `--build`, else the build of
+/// the last full replay that passed. The check, and the cases matched of those compared.
+fn app_replay_check(
+    repo: &Path,
+    crate_dir: &Path,
+    build: Option<&str>,
+) -> (Check, Option<(usize, usize)>) {
+    const NAME: &str = "app replay";
+    let cases = crate::app::cases_dir(repo);
+    let q = crate::app::cli_path(repo);
+    let (build, saved) = match (build, crate::app::passing_build(crate_dir)) {
+        (Some(build), _) => (build.to_string(), None),
+        (None, Some(saved)) => (saved.build.clone(), Some(saved)),
+        (None, None) => {
+            return (
+                Check::new(
+                    NAME,
+                    false,
+                    format!(
+                        "no build to replay the recorded cases in {} against: no --build, and no \
+                         full `app replay --build` that passed was saved in {}",
+                        cases.display(),
+                        crate_dir.join(crate::app::PASSING_BUILD).display()
+                    ),
+                )
+                .with_fix(Some(format!(
+                    "rust-anything gate {q} --build \"<command that runs the port's build>\""
+                ))),
+                None,
+            );
+        }
+    };
+    let opts = crate::app::ReplayOptions {
+        repo,
+        build: Some(&build),
+        timeout_secs: None,
+        port: None,
+        case: None,
+    };
+    let outcome = match crate::app::replay(&opts) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            return (
+                Check::new(
+                    NAME,
+                    false,
+                    format!("could not replay against `{build}`: {e:#}"),
+                )
+                .with_fix(Some(format!(
+                    "rust-anything app replay {q} --build {}",
+                    crate::app::cli_path(&build)
+                ))),
+                None,
+            );
+        }
+    };
+    let failed = outcome.failures.len();
+    let compared = outcome.passed + failed;
+    let from = saved.as_ref().map_or_else(String::new, |s| {
+        format!(
+            " (saved from the full replay of {} that passed {} of {})",
+            s.at, s.passed, s.total
+        )
+    });
+    let fallback = outcome
+        .fallback
+        .as_ref()
+        .map_or_else(String::new, |f| format!("; {f}"));
+    let claim = Claim::tested(
+        "behavior",
+        Against::Original,
+        failed == 0,
+        "recorded app cases",
+    )
+    .inputs(compared, "recorded", None);
+    let held_out = Claim::not_run("held-out", Against::Original, "new inputs", APP_HELD_OUT);
+    if compared == 0 {
+        return (
+            Check::new(
+                NAME,
+                false,
+                format!("no recorded case in {} to replay", cases.display()),
+            )
+            .with_fix(Some(format!("rust-anything app record {q} -- <command>"))),
+            None,
+        );
+    }
+    let check = if failed == 0 {
+        crate::app::save_passing_build(&opts, &outcome);
+        Check::new(
+            NAME,
+            true,
+            format!(
+                "{} of {} recorded cases match `{build}`{from}{fallback}",
+                outcome.passed, outcome.total
+            ),
+        )
+    } else {
+        const LISTED: usize = 10;
+        let mut detail = format!(
+            "{failed} of {} recorded cases differ from `{build}`{from}{fallback}",
+            outcome.total
+        );
+        for f in outcome.failures.iter().take(LISTED) {
+            let fields: Vec<String> = f
+                .problems
+                .iter()
+                .map(|p| {
+                    p.at.as_ref()
+                        .map_or_else(|| p.field.clone(), |at| at.label())
+                })
+                .collect();
+            detail.push_str(&format!("\n{}: {}", f.case, fields.join(", ")));
+        }
+        if failed > LISTED {
+            detail.push_str(&format!("\n... and {} more", failed - LISTED));
+        }
+        detail.push_str(&format!("\nreport: {}", outcome.report.display()));
+        Check::new(NAME, false, detail).with_fix(Some(format!(
+            "rust-anything app replay {q} --build {} shows each difference: fix the port",
+            crate::app::cli_path(&build)
+        )))
+    };
+    (
+        check.with_claim(claim).with_claim(held_out),
+        Some((outcome.passed, outcome.total)),
+    )
+}
+
+/// `obligations --check`, when the repository keeps obligations (a ledger, decisions, bindings,
+/// stored fallbacks or the declared source and scope under `rust/`), with the scope that check
+/// reads from `rust/obligations-source.toml`: what is open fails the gate as it fails the check.
+fn obligations_check(repo: &Path) -> Option<Check> {
+    const NAME: &str = "obligations";
+    let kept = [
+        crate::obligations::LEDGER_FILE,
+        crate::obligations::standing::DECISIONS_FILE,
+        crate::obligations::standing::FALLBACKS_FILE,
+        crate::obligations::evidence::BINDINGS_FILE,
+        crate::obligations::source::SOURCE_FILE,
+    ]
+    .iter()
+    .any(|file| repo.join(file).symlink_metadata().is_ok());
+    if !kept {
+        return None;
+    }
+    let list = format!(
+        "rust-anything obligations {} --check",
+        crate::app::cli_path(repo)
+    );
+    Some(match crate::obligations::standing::check(repo) {
+        Err(e) => Check::new(NAME, false, format!("could not be checked: {e:#}"))
+            .with_fix(Some(format!("`{list}` says what stopped it"))),
+        Ok(standing) if standing.blocks() => {
+            let b = &standing.blocking;
+            let parts: Vec<String> = [
+                (b.uncovered.len(), "with no recorded case"),
+                (b.families.len(), "families nobody attested"),
+                (
+                    b.wildcards.len(),
+                    "expected files with a `...` line or unread",
+                ),
+                (b.fallbacks.len(), "fallbacks nothing explains"),
+            ]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+            Check::new(
+                NAME,
+                false,
+                format!(
+                    "{} open, as `obligations --check` counts them: {}",
+                    standing.blocking_count(),
+                    parts.join(", ")
+                ),
+            )
+            .with_fix(Some(format!("`{list}` lists each one and what closes it")))
+        }
+        Ok(standing) => Check::new(
+            NAME,
+            true,
+            format!(
+                "nothing open ({} waived, {} attested)",
+                crate::report::count(standing.waived.len(), "item"),
+                crate::report::count(standing.attested.len(), "family")
+            ),
+        ),
+    })
+}
+
+/// `ported` for a port translated by hand: no `unimplemented!`, `todo!` or function that only
+/// panics in any Rust file of `src/`.
+fn app_stubs_check(crate_dir: &Path) -> Check {
+    let mut found = Vec::new();
+    for file in port_files(crate_dir) {
+        let n = std::fs::read_to_string(&file).map_or(0, |text| stubs(&text));
+        if n > 0 {
+            let rel = file.strip_prefix(crate_dir).unwrap_or(&file);
+            found.push(format!("{} ({n})", rel.display()));
+        }
+    }
+    let check = Check::new(
+        "ported",
+        found.is_empty(),
+        if found.is_empty() {
+            "nothing in src/ is `unimplemented!`, `todo!` or only a `panic!`".into()
+        } else {
+            format!(
+                "still `unimplemented!`, `todo!` or a function that only panics: {}",
+                found.join(", ")
+            )
+        },
+    );
+    if found.is_empty() {
+        check
+    } else {
+        check.with_fix(Some(format!(
+            "port what is still stubbed, then `rust-anything gate {}` again",
+            crate::app::cli_path(crate_dir)
+        )))
+    }
+}
+
 fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<GateOutcome> {
     if let Some(app) = lifted_into(crate_dir) {
+        anyhow::ensure!(opts.build.is_none(), BUILD_FOR_APP_PORTS);
         return lifted_checks(crate_dir, &app, opts);
     }
-    let manifest = Manifest::load(crate_dir)?;
+    let manifest = match Manifest::load(crate_dir) {
+        Ok(manifest) => manifest,
+        Err(e) => return Err(app_cases_without_crate(crate_dir).map_or(e, anyhow::Error::msg)),
+    };
+    anyhow::ensure!(opts.build.is_none(), BUILD_FOR_APP_PORTS);
     harness::check_node_flags(None, None, node_args, &manifest)?;
     let lockfile = timed_if(|| lockfile_check(crate_dir));
     let mut cases = None;
@@ -8091,6 +8539,51 @@ mod guard_tests {
             "pub fn f(a: f64) -> f64 { a - 12345.678 + (a -23456.789) }\n",
         );
         assert!(sub.passed, "{sub:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recording_name_split_over_literals_is_still_a_read_of_the_recording() {
+        let (dir, m) = crate_with("guard-split-recording-name", "[1,2]");
+        for port in [
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(concat!(\"ca\", \"ses.jsonl\")); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string([\"ca\", \"ses.jsonl\"].concat()); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(String::from(\"recorded-\") + \"from.json\"); x * 2.0 }\n",
+        ] {
+            let check = literals(&dir, &m, port);
+            assert!(
+                !check.passed && check.detail.contains("names the recording"),
+                "{port}: {check:?}"
+            );
+        }
+        // A port that never names the recording still passes, also with the two pieces side by
+        // side as separate values (review of #2835).
+        for port in [
+            "pub fn f(x: f64) -> f64 { x * 2.0 }\n",
+            "pub fn f(x: f64) -> (f64, &'static str, &'static str) { (x * 2.0, \"ca\", \"ses.jsonl\") }\n",
+            "pub fn f(x: f64) -> f64 { let _ = [\"ca\", \"ses.jsonl\"]; x * 2.0 }\n",
+            // A macro whose name only ends in `concat` keeps its arguments apart.
+            "macro_rules! no_concat { ($a:expr, $b:expr) => { ($a, $b) }; }\npub fn f(x: f64) -> f64 { let _ = no_concat!(\"ca\", \"ses.jsonl\"); x * 2.0 }\n",
+        ] {
+            let clean = literals(&dir, &m, port);
+            assert!(clean.passed, "{port}: {clean:?}");
+        }
+        // A name in the middle of a longer join, or after a folder, is the recording too.
+        for port in [
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(concat!(\"dir/\", \"ca\", \"ses.jsonl\")); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(String::from(\"dir/ca\") + \"ses.jsonl\" + \".bak\"); x * 2.0 }\n",
+            // An array in parentheses.
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(([\"ca\", \"ses.jsonl\"]).concat()); x * 2.0 }\n",
+            // A `+` run that starts at the last literal of a list of arguments.
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", String::from(\"ca\") + \"ses.jsonl\"); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", \"ca\".to_owned() + \"ses.jsonl\"); x * 2.0 }\n",
+        ] {
+            let check = literals(&dir, &m, port);
+            assert!(
+                !check.passed && check.detail.contains("names the recording"),
+                "{port}: {check:?}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
