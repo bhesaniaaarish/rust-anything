@@ -28,7 +28,7 @@ java: java_exports audit2_effects java_lone_surrogate java_package_declaration j
 kotlin: audit2_effects overloads android_device
 csharp: error_resolution overloads
 ruby: ruby_recording ruby_unsigned
-c: c_pointers c_structs c_self
+c: c_pointers c_structs c_self c_hidden
 php: php_record_autoload error_resolution
 powershell: powershell
 swift: swift

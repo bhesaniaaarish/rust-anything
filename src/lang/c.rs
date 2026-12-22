@@ -1632,6 +1632,50 @@ fn matching_calls<'tree, 's>(
         .collect()
 }
 
+const HIDDEN: &str = "has hidden visibility: the compiled library does not export it, so there is \
+     nothing to call when recording";
+
+/// Whether a declaration or definition carries `visibility("hidden")` (or `internal`) before its
+/// body, in either attribute syntax.
+fn hidden_signature(node: Node<'_>, source: &str) -> bool {
+    named_children(node)
+        .into_iter()
+        .any(|child| match child.kind() {
+            "compound_statement" => false,
+            "attribute_specifier" | "attribute_declaration" => {
+                let written: String = text(child, source)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                ["hidden", "internal"].iter().any(|kind| {
+                    written.contains(&format!("visibility(\"{kind}\")"))
+                        || written.contains(&format!("visibility__(\"{kind}\")"))
+                })
+            }
+            _ => hidden_signature(child, source),
+        })
+}
+
+/// The functions a prototype of the file declares hidden: the definition below it need not say so.
+fn hidden_declarations(node: Node<'_>, source: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for child in named_children(node) {
+        match child.kind() {
+            "declaration" if hidden_signature(child, source) => {
+                let mut cursor = child.walk();
+                out.extend(
+                    child
+                        .children_by_field_name("declarator", &mut cursor)
+                        .filter_map(|d| declarator_name(d, source)),
+                );
+            }
+            kind if kind.starts_with("preproc_") => out.extend(hidden_declarations(child, source)),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn is_static(node: Node<'_>, source: &str) -> bool {
     named_children(node)
         .iter()
@@ -1770,6 +1814,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     collect_function_definitions(tree.root_node(), source, false, &mut collected);
     let definitions: Vec<_> = collected.iter().map(|&(node, _)| node).collect();
     let printing = printing_helpers(&definitions, source);
+    let hidden_names = hidden_declarations(tree.root_node(), source);
     let mut out = Vec::new();
     for (node, conditional) in collected {
         if is_static(node, source) {
@@ -1867,6 +1912,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     blocker.get_or_insert(why);
                 }
             }
+        }
+        if hidden_signature(node, source) || hidden_names.contains(&name) {
+            blocker = Some(HIDDEN.to_string());
         }
         let ret = resolve_type(&ret);
         let returns = match ret.as_str() {
@@ -2879,5 +2927,29 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         assert_eq!(pointee("char * const"), Some(("char".into(), false)));
         assert_eq!(pointee("const char * const"), Some(("char".into(), true)));
         assert_eq!(pointee("int * restrict"), Some(("int".into(), false)));
+    }
+
+    #[test]
+    fn a_function_with_hidden_visibility_stays_in_c() {
+        let source = r#"
+__attribute__((visibility("hidden"))) int one(int x) { return x; }
+int __attribute__ ((__visibility__ ("hidden"))) two(int x) { return x; }
+int three(int x) __attribute__((visibility("hidden")));
+int three(int x) { return x; }
+__attribute__((visibility("internal"))) int four(int x) { return x; }
+[[gnu::visibility("hidden")]] int five(int x) { return x; }
+#ifdef __GNUC__
+extern int six(int x) __attribute__((visibility("hidden")));
+#endif
+int six(int x) { return x; }
+__attribute__((visibility("default"))) int seen(int x) { return x; }
+__attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\")" == 0); }
+"#;
+        let kept: Vec<_> = exports("m.c", source)
+            .into_iter()
+            .filter(|f| f.blocker.as_deref() == Some(HIDDEN))
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(kept, ["one", "two", "three", "four", "five", "six"]);
     }
 }

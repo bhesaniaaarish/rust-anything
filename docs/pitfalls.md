@@ -330,6 +330,11 @@ many characters, the rule for `len(s) == 12`. wcwidth compares `ucs = ord(wc)` w
 `0xA0`, so it got texts of 31 to 33 letters, `ord()` refused them, and no control character was
 recorded. Read what a constant is compared with before choosing what input it makes.
 
+**A function the C library does not export was recorded as one that always fails.** The driver left
+a name it could not find out of its table, and the `KeyError` of the lookup went into the recording
+as the function's own error, 17 cases of 17, with only a warning about odd inputs. A driver that
+cannot reach a function stops the recording and names it; a lookup error is never an answer.
+
 **A recorder took an `IntEnum` member for its value.** The Python `enc` handled `str` and `int`
 first, and a member of an `IntEnum`, `IntFlag` or `StrEnum` is both, so `Level.HIGH` was recorded
 as `2` and a port returning `2` passed `diff`, while a plain `Enum` member was already an object.
