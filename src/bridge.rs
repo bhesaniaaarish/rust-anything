@@ -705,7 +705,7 @@ fn signature_reason(f: &ExportedFn, local_types: &[LocalType]) -> Option<String>
             }
         }
     }
-    None
+    param_name_clash(f)
 }
 
 pub(crate) fn type_reason(ty: &str, file: &str) -> Option<String> {
@@ -1513,6 +1513,32 @@ pub(crate) fn rust_name_clash(exports: &[ExportedFn]) -> Option<(&ExportedFn, &E
         .windows(2)
         .find(|w| w[0].0 == w[1].0)
         .map(|w| (w[0].1, w[1].1))
+}
+
+/// Why the generated function would name two parameters the same: `fooBar` and `foo_bar`, or
+/// `crate` and `crate_`. Rust refuses that ("bound more than once in this parameter list"), so
+/// the crate would not build. The C ABI keeps the C names, apart from the few Rust reserves.
+fn param_name_clash(f: &ExportedFn) -> Option<String> {
+    let c = crate::lang::Lang::C
+        .extensions()
+        .iter()
+        .any(|e| f.file.ends_with(&format!(".{e}")));
+    let rust = |name: &str| {
+        if c {
+            rust_ident(name)
+        } else {
+            snake_case(name)
+        }
+    };
+    let mut seen = std::collections::HashMap::new();
+    f.params.iter().find_map(|p| {
+        let name = rust(&p.name);
+        let first = seen.insert(name.clone(), &p.name)?;
+        Some(format!(
+            "its parameters `{first}` and `{}` both become `{name}` in Rust (rename one of them)",
+            p.name
+        ))
+    })
 }
 
 const KEYWORDS: &[&str] = &[
@@ -5381,6 +5407,43 @@ mod tests {
         assert_eq!(rust_ident("type"), "r#type");
         assert_eq!(rust_ident("async"), "r#async");
         assert_eq!(rust_ident("name"), "name");
+    }
+
+    #[test]
+    fn a_function_whose_parameters_become_one_rust_name_stays_in_the_original() {
+        let reason = |file: &str, names: &[&str]| {
+            let f = ExportedFn {
+                name: "f".into(),
+                file: file.into(),
+                params: names
+                    .iter()
+                    .map(|n| crate::ts::exports::Param {
+                        name: (*n).into(),
+                        ts_type: "number".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                returns: "number".into(),
+                ..Default::default()
+            };
+            js_only_reason(&f, &[])
+        };
+        let clash = |file: &str, names: &[&str]| {
+            reason(file, names).is_some_and(|r| r.contains("in Rust (rename one of them)"))
+        };
+        for file in ["m.ts", "m.py", "m.go", "M.java", "m.php", "m.rb", "M.cs"] {
+            assert!(clash(file, &["fooBar", "foo_bar"]), "{file}");
+            assert!(clash(file, &["x", "crate", "crate_"]), "{file}");
+            assert_eq!(reason(file, &["foo", "bar"]), None, "{file}");
+            assert_eq!(reason(file, &["type", "type_"]), None, "{file}");
+        }
+        // A C parameter keeps its spelling, apart from a name Rust reserves.
+        assert_eq!(reason("m.c", &["fooBar", "foo_bar"]), None);
+        assert!(clash("m.c", &["crate", "crate_"]));
+        assert_eq!(
+            reason("m.ts", &["fooBar", "foo_bar"]).unwrap(),
+            "its parameters `fooBar` and `foo_bar` both become `foo_bar` in Rust (rename one of them)"
+        );
     }
 
     #[test]
