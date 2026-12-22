@@ -2162,7 +2162,8 @@ fn record_from_tests_reports_capture_byte_cap_from_env() {
     );
 }
 
-#[cfg(unix)]
+// macOS refuses a file name that is not UTF-8 (`EILSEQ`), so there is no such file to pass.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
     use std::os::unix::ffi::OsStrExt;
@@ -2229,7 +2230,8 @@ fn record_with_an_argument_that_is_not_utf8_saves_no_invocation() {
     );
 }
 
-#[cfg(unix)]
+// macOS refuses the name of the copy, as above.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn record_run_from_a_path_that_is_not_utf8_still_saves_its_invocation() {
     use std::os::unix::ffi::OsStrExt;

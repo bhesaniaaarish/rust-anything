@@ -330,6 +330,11 @@ many characters, the rule for `len(s) == 12`. wcwidth compares `ucs = ord(wc)` w
 `0xA0`, so it got texts of 31 to 33 letters, `ord()` refused them, and no control character was
 recorded. Read what a constant is compared with before choosing what input it makes.
 
+**A function the C library does not export was recorded as one that always fails.** The driver left
+a name it could not find out of its table, and the `KeyError` of the lookup went into the recording
+as the function's own error, 17 cases of 17, with only a warning about odd inputs. A driver that
+cannot reach a function stops the recording and names it; a lookup error is never an answer.
+
 **A recorder took an `IntEnum` member for its value.** The Python `enc` handled `str` and `int`
 first, and a member of an `IntEnum`, `IntFlag` or `StrEnum` is both, so `Level.HIGH` was recorded
 as `2` and a port returning `2` passed `diff`, while a plain `Enum` member was already an object.
@@ -966,6 +971,11 @@ the formats the registry reads, and grep the registry for every name the changed
 
 ## Repository
 
+**A test failed every Tuesday.** `tests/app_handoff.rs` tells a reader by its output changing after
+a write, and the reader printed the weekday of the stored time; the fixture's date was a Tuesday, so
+on a Tuesday nothing changed and two tests failed on every system. What a test compares with today's
+date must not come round again: print the days since the fixture's date, not a weekday or a month.
+
 **A local path reached a committed manifest.** Demo manifests keep a placeholder `root`; check
 `git diff --cached` for `/Users/` and `/home/` before committing (`scripts/check-secrets.sh`
 does this in the pre-commit hook).
@@ -1017,6 +1027,11 @@ read-only to force a failed write (`a_failed_put_back_names_where_each_recording
 mode bits, so in a container that runs as root the write succeeds and the three fail. Read such a
 failure as the environment before reading it as a regression, and make a new test's write fail in a
 way root cannot get past (a folder where the file should be).
+
+**A test wrote a file name macOS refuses.** Two tests of `tests/recording.rs` made a file whose name
+is not UTF-8. Linux takes any bytes; APFS answers "Illegal byte sequence", so both failed on macOS
+only. A test that needs such a file is left out on macOS; one that only passes the argument
+(`tests/non_utf8_args.rs`) runs there.
 
 **Two changes merged the same day each kept its own test, and main failed one.** A test added
 with one merge expected `app lift` on an empty folder to name `app front-door`; a fix merged beside

@@ -2688,8 +2688,8 @@ pub(crate) fn track_in(path: &Path, hash: &str, passed: usize, total: usize) -> 
 fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Option<&str>) -> Trend {
     // Take a contiguous suffix. Never bridge an incompatible or malformed run,
     // even if an older recording had the same number of cases.
-    let mut runs: Vec<Value> = std::fs::read_to_string(path)
-        .unwrap_or_default()
+    let saved = std::fs::read_to_string(path).unwrap_or_default();
+    let mut runs: Vec<Value> = crate::lang::without_bom(&saved)
         .lines()
         .rev()
         .take(10)
@@ -2730,7 +2730,7 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
 
 pub fn last_diff(crate_dir: &Path) -> Option<(usize, usize)> {
     let text = std::fs::read_to_string(crate_dir.join(HISTORY)).ok()?;
-    let last: Value = serde_json::from_str(text.lines().last()?).ok()?;
+    let last: Value = serde_json::from_str(crate::lang::without_bom(&text).lines().last()?).ok()?;
     Some((
         usize::try_from(last["passed"].as_u64()?).ok()?,
         usize::try_from(last["total"].as_u64()?).ok()?,
@@ -3637,6 +3637,29 @@ mod tests {
         std::fs::write(&path, format!("{text}broken\n{text}")).unwrap();
         assert_eq!(track_run(&path, "b", 1, 3, Some(&original)).passed, [2, 1]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn history_keeps_the_first_run_when_the_file_starts_with_a_utf8_bom() {
+        let dir = crate::app::temp_dir("trend-bom").unwrap();
+        let path = dir.join(HISTORY);
+        track_in(&path, "a", 2, 50);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        assert_eq!(last_diff(&dir), Some((2, 50)));
+        let trend = track_in(&path, "b", 3, 50);
+        let persisted: Vec<u64> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["passed"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(trend.passed, [2, 3]);
+        assert_eq!(persisted, [2, 3]);
     }
 
     #[test]

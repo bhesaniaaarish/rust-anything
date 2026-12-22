@@ -930,9 +930,15 @@ def cases_of(path):
 
 def record(lib, sigs, inputs, out_path):
     functions = bind(lib, json.load(open(sigs)))
+    given = json.load(open(inputs, encoding="utf-8"))
+    # A function the library does not export (hidden visibility) has no answer to record: its
+    # lookup error is not what the original does.
+    missing = sorted({c["fn"] for c in given} - set(functions))
+    if missing:
+        sys.exit("the compiled original does not export %s, so there is nothing to record. Keep it in C: bridge again with --keep" % ", ".join("`%s`" % n for n in missing))
     progress = os.environ.get("RUST_ANYTHING_PROGRESS")
     with open(out_path, "w", encoding="utf-8") as out:
-        for index, c in enumerate(json.load(open(inputs, encoding="utf-8"))):
+        for index, c in enumerate(given):
             if progress:
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d\n" % index)

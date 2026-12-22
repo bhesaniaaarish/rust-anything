@@ -1,7 +1,7 @@
 //! Python: packages, imports, risks, the PyPI-to-crate table, and exported functions and
 //! classes with type hints mapped into the TS-like type dialect.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -3051,7 +3051,9 @@ pub fn exports_in(
             names.iter().any(|n| n == name)
         })
     };
-    let entry = entry_calls(root, source, path.ends_with("__main__.py"));
+    let main_module = path.ends_with("__main__.py");
+    let entry = entry_calls(root, source, main_module);
+    let guard_is_program = main_guard_is_program(root, source);
     let aliases = module_bindings(root, source);
     let project = ProjectImports::of(root, source, path);
     let containers = module_container_names(root, source);
@@ -3092,9 +3094,11 @@ pub fn exports_in(
                 .flatten()
         })
         .collect();
+    let overloads = overload_stubs(root, source, &primary_bindings(&aliases));
     for item in named_children(root) {
         let (decorators, definition) = unwrap_decorated(item, source);
         match definition.kind() {
+            "function_definition" if overloads.contains(&definition.id()) => {}
             "function_definition" => {
                 let Some(mut f) = function(
                     path,
@@ -3124,7 +3128,14 @@ pub fn exports_in(
                 let parser = definition
                     .child_by_field_name("return_type")
                     .is_some_and(|t| text(t, source).ends_with("ArgumentParser"));
-                if parser || entry.iter().any(|n| *n == f.name) {
+                // A module can try its own API under the main guard. A function `__all__` lists
+                // that cannot be called without an argument is that API, not the program, unless
+                // the guard hands it the command line.
+                let public_api = !main_module
+                    && !guard_is_program
+                    && all.as_ref().is_some_and(|names| names.contains(&f.name))
+                    && f.params.iter().any(|p| !p.optional);
+                if parser || (!public_api && entry.iter().any(|n| *n == f.name)) {
                     f.blocker = Some(
                         "a command-line entry point: it stays in Python, and `app front-door` \
                          takes the command line over when the whole app moves"
@@ -4452,6 +4463,62 @@ pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
     )
 }
 
+/// Names that read the command line or set the exit status.
+const PROGRAM_NAMES: [&str; 7] = [
+    "argv",
+    "ArgumentParser",
+    "parse_args",
+    "parse_known_args",
+    "exit",
+    "_exit",
+    "SystemExit",
+];
+
+/// Whether a main guard reads the command line or sets the exit status, itself or through the
+/// module's functions it calls, as a program does and a demo or a benchmark does not.
+fn main_guard_is_program(root: Node, source: &str) -> bool {
+    let mut program: HashSet<&str> = PROGRAM_NAMES.into();
+    // `from sys import argv as args` reads the command line under another name.
+    syntax::walk(root, |n| {
+        if n.kind() == "aliased_import"
+            && let Some(name) = n.child_by_field_name("name")
+            && let Some(alias) = n.child_by_field_name("alias")
+            && PROGRAM_NAMES.contains(&text(name, source))
+        {
+            program.insert(text(alias, source));
+        }
+    });
+    let items = named_children(root);
+    let mut functions: HashMap<&str, Node> = items
+        .iter()
+        .map(|item| unwrap_decorated(*item, source).1)
+        .filter(|definition| definition.kind() == "function_definition")
+        .filter_map(|f| {
+            Some((
+                text(f.child_by_field_name("name")?, source),
+                f.child_by_field_name("body")?,
+            ))
+        })
+        .collect();
+    let mut pending: Vec<Node> = items
+        .iter()
+        .filter(|statement| is_main_guard(**statement, source))
+        .filter_map(|statement| statement.child_by_field_name("consequence"))
+        .collect();
+    let mut found = false;
+    while !found && let Some(body) = pending.pop() {
+        syntax::walk(body, |n| {
+            if n.kind() == "identifier" {
+                let name = text(n, source);
+                found |= program.contains(name);
+                // Taken out, so that each function is read once.
+                pending.extend(functions.remove(name));
+            }
+        });
+    }
+    found
+}
+
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or
 /// every top-level call in a package's `__main__.py`.
 fn entry_calls<'s>(root: Node, source: &'s str, main_module: bool) -> Vec<&'s str> {
@@ -4620,6 +4687,34 @@ fn unwrap_decorated<'t>(node: Node<'t>, source: &str) -> (Vec<String>, Node<'t>)
         decorators,
         node.child_by_field_name("definition").unwrap_or(node),
     )
+}
+
+/// The `@overload` signatures of functions the module implements further down. They only tell a
+/// type checker what the implementation accepts; the implementation is the one that runs.
+fn overload_stubs(root: Node, source: &str, aliases: &HashMap<String, String>) -> HashSet<usize> {
+    let mut implemented = HashSet::new();
+    let mut stubs = HashSet::new();
+    for item in named_children(root).into_iter().rev() {
+        let (decorators, definition) = unwrap_decorated(item, source);
+        if definition.kind() != "function_definition" {
+            continue;
+        }
+        let Some(name) = definition.child_by_field_name("name") else {
+            continue;
+        };
+        let overload = |d: &String| {
+            matches!(
+                resolve_alias(d, aliases).as_str(),
+                "typing.overload" | "typing_extensions.overload"
+            )
+        };
+        if !decorators.iter().any(overload) {
+            implemented.insert(text(name, source));
+        } else if implemented.contains(text(name, source)) {
+            stubs.insert(definition.id());
+        }
+    }
+    stubs
 }
 
 /// Unannotated parameters the body uses as numbers (`r - g`, `x * 0.5`, `max(r, g)`, `x < 1`)
@@ -5714,6 +5809,40 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overload_signatures_are_not_exports() {
+        let names = |source: &str| -> Vec<(String, u32)> {
+            let (functions, _) = exports("a.py", source);
+            functions.into_iter().map(|f| (f.name, f.line)).collect()
+        };
+        let stubs = |import: &str, decorator: &str| {
+            format!(
+                "{import}\n@{decorator}\ndef f(x: int) -> int: ...\n@{decorator}\ndef f(x: str) -> str: ...\n\
+                 def f(x):\n    return x\ndef g(a: int) -> int:\n    return a\n"
+            )
+        };
+        for (import, decorator) in [
+            ("from typing import overload", "overload"),
+            ("from typing import overload as o", "o"),
+            ("from typing_extensions import overload", "overload"),
+            ("import typing", "typing.overload"),
+            ("import typing as t", "t.overload"),
+        ] {
+            assert_eq!(
+                names(&stubs(import, decorator)),
+                [("f".to_string(), 6), ("g".to_string(), 8)],
+                "{import}"
+            );
+        }
+        // Another library's `overload` can register an implementation that runs.
+        let other = stubs("from multimethod import overload", "overload");
+        assert_eq!(names(&other).len(), 4);
+        // Without an implementation, or defined again by hand, nothing is hidden.
+        let alone = "from typing import overload\n@overload\ndef f(x: int) -> int: ...\n";
+        assert_eq!(names(alone).len(), 1);
+        assert_eq!(names("def f(): return 1\ndef f(): return 2\n").len(), 2);
+    }
+
     #[test]
     fn main_guards_unwrap_operands_without_changing_literals() {
         for condition in [
@@ -7302,6 +7431,54 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 .as_deref()
                 .unwrap()
                 .contains("public attribute `x`")
+        );
+    }
+
+    #[test]
+    fn a_public_function_the_main_guard_tries_out_is_still_an_export() {
+        let source = "__all__ = ['round_to', 'main', 'serve', 'parser']\n\n\
+            def round_to(value: float, digits: int = 2) -> float:\n    return value\n\n\
+            def main(argv=None):\n    return 0\n\n\
+            def _given():\n    return _read()\n\n\
+            def _read():\n    return float(sys.argv[1])\n\n\
+            def serve(*args, **kwargs):\n    return 0\n\n\
+            def parser(name: str) -> argparse.ArgumentParser:\n    return argparse.ArgumentParser(name)\n\n\
+            if __name__ == '__main__':\n    print(round_to(2.675))\n    serve()\n    main()\n";
+        let kept = |path: &str, source: &str| {
+            exports(path, source)
+                .0
+                .into_iter()
+                .filter(|f| f.blocker.is_some())
+                .map(|f| f.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept("m.py", source), ["main", "serve", "parser"]);
+        // A guard that passes the command line on, or exits with the answer, runs a program.
+        for call in [
+            "import sys\n    round_to(sys.argv[1])",
+            "raise SystemExit(round_to(2.675))",
+            "args = arguments().parse_args()\n    round_to(args.value)",
+            "import os\n    os._exit(round_to(2.675))",
+            "from sys import argv as args\n    round_to(args[1])",
+            "round_to(_given())",
+        ] {
+            let program = source.replace("print(round_to(2.675))", call);
+            assert_eq!(
+                kept("m.py", &program),
+                ["round_to", "main", "serve", "parser"],
+                "{call}"
+            );
+        }
+        // Without `__all__` nothing says the function is public API.
+        let unlisted = &source[source.find("def round_to").unwrap()..];
+        assert_eq!(
+            kept("m.py", unlisted),
+            ["round_to", "main", "serve", "parser"]
+        );
+        // A package's `__main__.py` is the program itself.
+        assert_eq!(
+            kept("pkg/__main__.py", source),
+            ["round_to", "main", "serve", "parser"]
         );
     }
 

@@ -442,7 +442,7 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
                 name = Some(text(n, source).to_string());
                 current = None;
             }
-            "array_declarator" => {
+            "array_declarator" | "abstract_array_declarator" => {
                 ty.push_str("[]");
                 current = n.child_by_field_name("declarator");
             }
@@ -450,10 +450,52 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
                 ty.push_str("(fn)");
                 current = n.child_by_field_name("declarator");
             }
-            _ => current = n.child_by_field_name("declarator"),
+            // `int (*)(int)` and `int (int)`.
+            "abstract_function_declarator" => {
+                current = n.child_by_field_name("declarator");
+                if current.is_some() || !names_one_word(n, source) {
+                    ty.push_str("(fn)");
+                }
+            }
+            // `int (*p)` is `int *p`.
+            _ => current = inner_declarator(n),
         }
     }
     (ty, name)
+}
+
+/// Whether an abstract function declarator is `(n)`: one bare name. `int (n)` declares an `n`, and
+/// the grammar cannot tell it from a function that takes an `n`.
+fn names_one_word(decl: Node, source: &str) -> bool {
+    let params: Vec<Node> = decl
+        .child_by_field_name("parameters")
+        .map(named_children)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.kind() != "comment")
+        .collect();
+    let [only] = params.as_slice() else {
+        return false;
+    };
+    let mut parts = named_children(*only);
+    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word.
+    parts.retain(|p| {
+        !matches!(p.kind(), "attribute_specifier" | "attribute_declaration")
+            || !keeps_type(text(*p, source))
+    });
+    parts.len() == 1 && parts[0].kind() == "type_identifier"
+}
+
+/// Whether no attribute in `__attribute__((unused))` or `[[gnu::unused]]` can change the type it
+/// is on. One that is not known here may (`vector_size`, `mode`).
+fn keeps_type(attributes: &str) -> bool {
+    let mut names = attributes
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map(|name| name.trim_matches('_'))
+        .filter(|name| !matches!(*name, "" | "attribute" | "gnu" | "clang"))
+        .peekable();
+    names.peek().is_some()
+        && names.all(|name| matches!(name, "unused" | "maybe_unused" | "deprecated"))
 }
 
 /// The text of a declaration's type specifiers and qualifiers (`const unsigned long`).
@@ -1529,11 +1571,43 @@ fn allocates(body: Node, source: &str) -> bool {
 }
 
 const VARIADIC: &str = "is variadic";
+const OLD_STYLE: &str = "has an old-style (K&R) parameter list, where C passes `char` and `short` as `int` and `float` as `double`";
+
+/// Whether `param` is the `a` of `int f(a) { return a; }`, an `int` without a declaration. The
+/// grammar reads it as an unnamed parameter of type `a`, but the body uses it as a value.
+fn undeclared(param: Node, function: Node, source: &str) -> bool {
+    let parts = named_children(param);
+    let ([only], Some(body)) = (parts.as_slice(), function.child_by_field_name("body")) else {
+        return false;
+    };
+    let mut used = false;
+    syntax::walk(body, |n| {
+        used |=
+            n.kind() == "identifier" && text(n, source) == text(*only, source) && !sized_type(n);
+    });
+    only.kind() == "type_identifier" && used
+}
+
+/// Whether `n` is the `T` of `sizeof(T)` or `sizeof(T[2])`, which the grammar reads as a value even
+/// when `T` is a type. The `a` of `sizeof a` and `sizeof(int[a])` can only be a value.
+fn sized_type(mut n: Node) -> bool {
+    let mut parenthesized = false;
+    while let Some(parent) = n.parent() {
+        match parent.kind() {
+            "sizeof_expression" => return parenthesized,
+            "parenthesized_expression" => parenthesized = true,
+            "subscript_expression" if parent.child_by_field_name("argument") == Some(n) => {}
+            _ => return false,
+        }
+        n = parent;
+    }
+    false
+}
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
 /// carry is typed `unknown` by [`exports`]; what the body does (`getenv`, `rand`) is not looked at.
 pub fn crosses_abi(f: &ExportedFn) -> bool {
-    f.blocker.as_deref() != Some(VARIADIC)
+    !matches!(f.blocker.as_deref(), Some(VARIADIC | OLD_STYLE))
         && f.returns != "unknown"
         && f.params.iter().all(|p| p.ts_type != "unknown")
 }
@@ -1542,6 +1616,19 @@ fn first_non_comment(node: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
         .find(|child| child.kind() != "comment")
+}
+
+/// The declarator inside `decl`. The grammar names it by a field, except in parentheses
+/// (`(*p)`, `(__cdecl f)`: the last child) and before an attribute (`f [[deprecated]]`: the first).
+fn inner_declarator(decl: Node<'_>) -> Option<Node<'_>> {
+    match decl.kind() {
+        "parenthesized_declarator" | "abstract_parenthesized_declarator" => {
+            let children = named_children(decl);
+            children.into_iter().rfind(|c| c.kind() != "comment")
+        }
+        "attributed_declarator" => first_non_comment(decl),
+        _ => decl.child_by_field_name("declarator"),
+    }
 }
 
 /// The bound name and, for a function, the declarator that owns its parameters.
@@ -1554,11 +1641,7 @@ fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, Option<Node<'_>>)> {
             "pointer_declarator" | "array_declarator" => function = None,
             _ => {}
         }
-        decl = if decl.kind() == "parenthesized_declarator" {
-            first_non_comment(decl)?
-        } else {
-            decl.child_by_field_name("declarator")?
-        };
+        decl = inner_declarator(decl)?;
     }
 }
 
@@ -1630,6 +1713,50 @@ fn matching_calls<'tree, 's>(
         })
         .map(|(name, call, _)| (name, call))
         .collect()
+}
+
+const HIDDEN: &str = "has hidden visibility: the compiled library does not export it, so there is \
+     nothing to call when recording";
+
+/// Whether a declaration or definition carries `visibility("hidden")` (or `internal`) before its
+/// body, in either attribute syntax.
+fn hidden_signature(node: Node<'_>, source: &str) -> bool {
+    named_children(node)
+        .into_iter()
+        .any(|child| match child.kind() {
+            "compound_statement" => false,
+            "attribute_specifier" | "attribute_declaration" => {
+                let written: String = text(child, source)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                ["hidden", "internal"].iter().any(|kind| {
+                    written.contains(&format!("visibility(\"{kind}\")"))
+                        || written.contains(&format!("visibility__(\"{kind}\")"))
+                })
+            }
+            _ => hidden_signature(child, source),
+        })
+}
+
+/// The functions a prototype of the file declares hidden: the definition below it need not say so.
+fn hidden_declarations(node: Node<'_>, source: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for child in named_children(node) {
+        match child.kind() {
+            "declaration" if hidden_signature(child, source) => {
+                let mut cursor = child.walk();
+                out.extend(
+                    child
+                        .children_by_field_name("declarator", &mut cursor)
+                        .filter_map(|d| declarator_name(d, source)),
+                );
+            }
+            kind if kind.starts_with("preproc_") => out.extend(hidden_declarations(child, source)),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn is_static(node: Node<'_>, source: &str) -> bool {
@@ -1761,6 +1888,24 @@ const CONDITIONAL: &str =
 const NOT_ASCII: &str =
     "its name is not ASCII, and a Rust shared library cannot export such a symbol";
 
+/// The return type of the function `function` declares inside `declarator`, whose wrappers say
+/// what it returns, and why a pointer to a function or an array cannot cross.
+fn returned(declarator: Node, function: Node, base: &str) -> (String, Option<String>) {
+    let mut ret = base.to_string();
+    let mut blocker = None;
+    let mut current = Some(declarator);
+    while let Some(n) = current.filter(|n| n.id() != function.id()) {
+        match n.kind() {
+            "pointer_declarator" => ret.push('*'),
+            "function_declarator" => blocker = Some("returns a function pointer".to_string()),
+            "array_declarator" => blocker = Some("returns a pointer to an array".to_string()),
+            _ => {}
+        }
+        current = inner_declarator(n);
+    }
+    (ret, blocker)
+}
+
 /// Non-`static` function definitions in `.c` files.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".c") {
@@ -1773,6 +1918,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     collect_function_definitions(tree.root_node(), source, false, &mut collected);
     let definitions: Vec<_> = collected.iter().map(|&(node, _)| node).collect();
     let printing = printing_helpers(&definitions, source);
+    let hidden_names = hidden_declarations(tree.root_node(), source);
     let mut out = Vec::new();
     for (node, conditional) in collected {
         if is_static(node, source) {
@@ -1782,32 +1928,28 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         let Some(declarator) = node.child_by_field_name("declarator") else {
             continue;
         };
-        // A function returning a pointer wraps its function declarator in a pointer declarator.
-        let mut ret = base.clone();
-        let mut function = declarator;
-        while function.kind() == "pointer_declarator" {
-            ret.push('*');
-            match function.child_by_field_name("declarator") {
-                Some(inner) => function = inner,
-                None => break,
-            }
-        }
-        if function.kind() != "function_declarator" {
+        // `int (f)(int a)` is named `f`, and `int (*f(int a))(int)` is too.
+        let Some((name, Some(function))) = binding(declarator) else {
             continue;
-        }
-        let name = function
-            .child_by_field_name("declarator")
-            .map(|n| text(n, source).to_string())
-            .unwrap_or_default();
+        };
+        let name = text(name, source).to_string();
         if name == "main" {
             continue;
         }
-        let mut blocker = (!name.is_ascii()).then(|| NOT_ASCII.to_string());
+        let (ret, mut blocker) = returned(declarator, function, &base);
+        if !name.is_ascii() {
+            blocker = Some(NOT_ASCII.to_string());
+        }
         let mut declared_params = Vec::new();
         if let Some(list) = function.child_by_field_name("parameters") {
             for (i, p) in named_children(list).into_iter().enumerate() {
                 if p.kind() == "variadic_parameter" {
                     blocker = Some(VARIADIC.to_string());
+                    continue;
+                }
+                // `int f(a, b) int a; char b; { ... }`: the list has names only.
+                if p.kind() == "identifier" || undeclared(p, node, source) {
+                    blocker = Some(OLD_STYLE.to_string());
                     continue;
                 }
                 if p.kind() != "parameter_declaration" {
@@ -1870,6 +2012,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     blocker.get_or_insert(why);
                 }
             }
+        }
+        if hidden_signature(node, source) || hidden_names.contains(&name) {
+            blocker = Some(HIDDEN.to_string());
         }
         let ret = resolve_type(&ret);
         let returns = match ret.as_str() {
@@ -2001,17 +2146,8 @@ pub fn called_implementations(root: &Path, unit: &str, ported: &[&str]) -> Vec<s
     for (function, _) in definitions {
         let name = function
             .child_by_field_name("declarator")
-            .map(|mut d| {
-                while d.kind() != "function_declarator" {
-                    match d.child_by_field_name("declarator") {
-                        Some(inner) => d = inner,
-                        None => break,
-                    }
-                }
-                d.child_by_field_name("declarator")
-                    .map_or("", |n| text(n, &source))
-            })
-            .unwrap_or("");
+            .and_then(binding)
+            .map_or("", |(name, _)| text(name, &source));
         if !ported.contains(&name) {
             continue;
         }
@@ -2086,14 +2222,54 @@ pub fn defines_main(source: &str) -> bool {
     definitions.into_iter().any(|(n, conditional)| {
         !conditional
             && n.child_by_field_name("declarator")
-                .and_then(|d| d.child_by_field_name("declarator"))
-                .is_some_and(|i| text(i, source) == "main")
+                .and_then(binding)
+                .is_some_and(|(name, _)| text(name, source) == "main")
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_style_parameter_list_stays_in_c() {
+        // Its parameters were dropped, so the port took none and C callers passed them to nobody.
+        let found = exports(
+            "k.c",
+            "int one(a) int a; { return a; }\n\
+             double two(x, c) float x; char c; { return x + c; }\n\
+             int none() { return 1; }\n\
+             int now(int a) { return a; }\n\
+             int bare(a) { return a; }\n\
+             int unnamed(size_t) { return 0; }\n\
+             typedef int T;\n\
+             int sized(T) { return sizeof(T) + sizeof(T[2]); }\n\
+             int both(a) { return sizeof(a) + a; }\n\
+             int bound(a) { return sizeof(int[a]); }\n\
+             int plain(a) { return sizeof a; }\n",
+        );
+        let kept: Vec<(&str, bool)> = found
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.as_deref() == Some(OLD_STYLE)))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("one", true),
+                ("two", true),
+                ("none", false),
+                ("now", false),
+                ("bare", true),
+                ("unnamed", false),
+                ("sized", false),
+                ("both", true),
+                ("bound", true),
+                ("plain", true)
+            ]
+        );
+        assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
+        assert!(!crosses_abi(&found[0]) && crosses_abi(&found[3]));
+    }
 
     #[test]
     fn scalar_aliases_and_adjusted_char_arrays() {
@@ -2293,6 +2469,96 @@ mod tests {
         assert!(found[4].blocker.as_deref().unwrap().contains("pointer"));
         assert!(found[5].blocker.as_deref().unwrap().contains("variadic"));
         assert!(defines_main(source));
+    }
+
+    #[test]
+    fn parenthesized_declarators_keep_their_name_and_type() {
+        let found = exports(
+            "ops.c",
+            "int (paren)(int a) { return a; }\n\
+             char *(tail)(const char *s) { return (char *)s; }\n\
+             int (*pick(int which))(int) { return 0; }\n\
+             int (*row(int a))[3] { return 0; }\n\
+             int deref(int (*p)) { return *p; }\n\
+             int len(const char (*s)) { return s[0]; }\n\
+             int plain(int (n)) { return n; }\n\
+             int grid(const double (*m)[3]) { return (int)m[0][0]; }\n\
+             int apply(int (*f)(int), int (*)(int)) { return f(1); }\n\
+             int (main)(void) { return 0; }\n",
+        );
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "paren", "tail", "pick", "row", "deref", "len", "plain", "grid", "apply"
+            ]
+        );
+        let blocker = |i: usize| found[i].blocker.as_deref();
+        let param = |i: usize| {
+            let p = &found[i].params[0];
+            (p.name.as_str(), p.native_type.as_deref().unwrap())
+        };
+        assert_eq!((blocker(0), param(0)), (None, ("a", "int")));
+        assert_eq!(found[1].native_return.as_deref(), Some("char*"));
+        assert_eq!((blocker(1), found[1].returns.as_str()), (None, "ptr:0"));
+        assert_eq!(blocker(2), Some("returns a function pointer"));
+        assert_eq!(param(2), ("which", "int"));
+        assert_eq!(blocker(3), Some("returns a pointer to an array"));
+        assert_eq!(param(4), ("p", "int*"));
+        assert_eq!((blocker(5), param(5)), (None, ("s", "const char*")));
+        assert_eq!(found[5].params[0].ts_type, "string");
+        assert_eq!((blocker(6), param(6)), (None, ("arg0", "int")));
+        assert!(blocker(7).unwrap().contains("ownership must be designed"));
+        assert_eq!(blocker(8), Some("takes a function pointer"));
+        assert_eq!(found[8].params[1].ts_type, "unknown");
+        // An attribute beside the name does not make it a function type.
+        let found = exports(
+            "attr.c",
+            "int gnu(int (__attribute__((unused)) n)) { return 0; }\n\
+             int short_form(int (__attribute((unused)) n)) { return 0; }\n\
+             int two(int (__attribute__(( unused, __deprecated__ )) n)) { return 0; }\n\
+             int c23(int (n [[maybe_unused]])) { return 0; }\n\
+             int scoped(int (n [[gnu::unused]])) { return 0; }\n",
+        );
+        assert_eq!(found.len(), 5);
+        for f in &found {
+            assert_eq!(f.blocker, None, "{}", f.name);
+            assert_eq!(
+                f.params[0].native_type.as_deref(),
+                Some("int"),
+                "{}",
+                f.name
+            );
+        }
+        // Without a `*`, a function type is still a pointer to one.
+        let found = exports(
+            "f.c",
+            "int one(int (int)) { return 0; }\n\
+             int none(int (void)) { return 0; }\n\
+             int empty(int ()) { return 0; }\n\
+             int two(int (int a, int b)) { return 0; }\n\
+             int wide(int (__attribute__((vector_size(16))) n)) { return 0; }\n\
+             int mixed(int (__attribute__((unused, vector_size(16))) n)) { return 0; }\n\
+             int (accept(int (void))) { return 0; }\n",
+        );
+        assert_eq!(found.len(), 7);
+        for f in &found {
+            assert_eq!(
+                f.blocker.as_deref(),
+                Some("takes a function pointer"),
+                "{}",
+                f.name
+            );
+        }
+        assert!(defines_main("int (main)(void) { return 0; }\n"));
+        let found = exports(
+            "a.c",
+            "int old [[deprecated]] (int x) { return x; }\n\
+             int (__cdecl conv)(int x) { return x; }\n\
+             int (/* no macro */ noted)(int x) { return x; }\n",
+        );
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["old", "conv", "noted"]);
     }
 
     #[test]
@@ -2893,5 +3159,29 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         assert_eq!(pointee("char * const"), Some(("char".into(), false)));
         assert_eq!(pointee("const char * const"), Some(("char".into(), true)));
         assert_eq!(pointee("int * restrict"), Some(("int".into(), false)));
+    }
+
+    #[test]
+    fn a_function_with_hidden_visibility_stays_in_c() {
+        let source = r#"
+__attribute__((visibility("hidden"))) int one(int x) { return x; }
+int __attribute__ ((__visibility__ ("hidden"))) two(int x) { return x; }
+int three(int x) __attribute__((visibility("hidden")));
+int three(int x) { return x; }
+__attribute__((visibility("internal"))) int four(int x) { return x; }
+[[gnu::visibility("hidden")]] int five(int x) { return x; }
+#ifdef __GNUC__
+extern int six(int x) __attribute__((visibility("hidden")));
+#endif
+int six(int x) { return x; }
+__attribute__((visibility("default"))) int seen(int x) { return x; }
+__attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\")" == 0); }
+"#;
+        let kept: Vec<_> = exports("m.c", source)
+            .into_iter()
+            .filter(|f| f.blocker.as_deref() == Some(HIDDEN))
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(kept, ["one", "two", "three", "four", "five", "six"]);
     }
 }

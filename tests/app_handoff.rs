@@ -20,7 +20,8 @@ def stamp():
     ahead = int(os.environ.get("CLOCK_AHEAD", "0"))
     return datetime.fromtimestamp(time.time() + ahead).strftime("%Y-%m-%dT%H:%M:%S.%f")
 def day(text):
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f").strftime("%A")
+    # Days since the fixture's date: a weekday is the same again one run in seven.
+    return "day %d" % (datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f") - datetime(2026, 12, 1)).days
 command, rest = sys.argv[1], sys.argv[2:]
 store = load()
 if command == "sell":

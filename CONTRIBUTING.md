@@ -200,6 +200,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     or returned by value.
   - `tests/c_self.rs`: a C function named after a Rust keyword (`self`) is exported under its C
     name, and a C caller linked against the crate reaches the port.
+  - `tests/c_hidden.rs`: a C function the library does not export (hidden visibility) stays in C or
+    stops `record`.
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and
     `tests/go_record_cgo.rs`: recording Go modules (internal packages, `go.mod` directives,
     versioned paths with spaces, cgo).
