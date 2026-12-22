@@ -1018,6 +1018,11 @@ mode bits, so in a container that runs as root the write succeeds and the three 
 failure as the environment before reading it as a regression, and make a new test's write fail in a
 way root cannot get past (a folder where the file should be).
 
+**A test wrote a file name macOS refuses.** Two tests of `tests/recording.rs` made a file whose name
+is not UTF-8. Linux takes any bytes; APFS answers "Illegal byte sequence", so both failed on macOS
+only. A test that needs such a file is left out on macOS; one that only passes the argument
+(`tests/non_utf8_args.rs`) runs there.
+
 **Two changes merged the same day each kept its own test, and main failed one.** A test added
 with one merge expected `app lift` on an empty folder to name `app front-door`; a fix merged beside
 it made that lift name `app record` (the front door refuses until something is recorded), with a
