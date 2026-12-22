@@ -944,7 +944,7 @@ fn typed_prototypes(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         let _ = writeln!(
             out,
             "int rust_anything_t_{}({});",
-            f.js_name,
+            symbol(&f.js_name),
             params.join(", ")
         );
     }
@@ -953,7 +953,7 @@ fn typed_prototypes(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         let _ = writeln!(
             out,
             "int rust_anything_w_{}(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len, void **held, char **err);",
-            e.name
+            symbol(&e.name)
         );
     }
     out
@@ -1093,7 +1093,7 @@ fn typed_go(e: &ExportedFn) -> String {
                 a.push("&n".into());
                 a.push("&held".into());
                 a.push("&errp".into());
-                format!("C.rust_anything_t_{}({})", e.name, a.join(", "))
+                format!("C.rust_anything_t_{}({})", symbol(&e.name), a.join(", "))
             };
             let _ = writeln!(
                 body,
@@ -1118,7 +1118,7 @@ fn typed_go(e: &ExportedFn) -> String {
             let _ = writeln!(
                 body,
                 "\tvar out {ty}\n\tstatus := C.rust_anything_t_{}({})",
-                e.name,
+                symbol(&e.name),
                 a.join(", ")
             );
             fail(&mut body);
@@ -1134,7 +1134,7 @@ fn typed_go(e: &ExportedFn) -> String {
             let _ = writeln!(
                 body,
                 "\tstatus := C.rust_anything_t_{}({})",
-                e.name,
+                symbol(&e.name),
                 a.join(", ")
             );
             fail(&mut body);
@@ -1152,6 +1152,25 @@ fn typed_go(e: &ExportedFn) -> String {
         e.name,
         params
     )
+}
+
+/// A Go name as part of a C symbol. Go takes any letter (`É`), while `no_mangle` refuses a name
+/// that is not ASCII (E0754) and the linker's export list cannot hold one, so such a letter is
+/// spelled by its code point (`u00c9_`). Only the generated files use the symbol.
+fn symbol(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.is_ascii() {
+        return name.into();
+    }
+    name.chars()
+        .map(|c| {
+            if c.is_ascii() {
+                c.to_string()
+            } else {
+                format!("u{:04x}_", u32::from(c))
+            }
+        })
+        .collect::<String>()
+        .into()
 }
 
 /// The typed `extern "C"` functions for `lib.rs`. Status: 0 ok, 1 error (message in `err`,
@@ -1292,7 +1311,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
              match {run_call} {{\n        Ok(value) => {ok}\n        \
              // SAFETY: Go passes a valid `err`.\n        Err(message) => unsafe {{ fail(err, message) }},\n    }}\n}}",
             proto = e.prototype.as_deref().unwrap_or(&e.name),
-            name = f.js_name,
+            name = symbol(&f.js_name),
             params = params.join(", "),
         );
     }
@@ -1520,7 +1539,7 @@ fn wire_go(e: &ExportedFn, params: &[(String, Ty)], result: Option<&Ty>) -> Stri
     let call = |buf: &str| {
         format!(
             "C.rust_anything_w_{}(cwPtr(cwb), C.size_t(len(cwb)), (*C.uint8_t)(unsafe.Pointer(&{buf}[0])), C.size_t(len({buf})), &n, &held, &errp)",
-            e.name
+            symbol(&e.name)
         )
     };
     let _ = writeln!(
@@ -1648,7 +1667,7 @@ fn wire_rs_fn(
          // SAFETY: Go passes a buffer of `out_cap` bytes and valid `out_len` and `held`.\n        Ok(bytes) => unsafe {{ give(bytes, out, out_cap, out_len, held) }},\n        \
          // SAFETY: Go passes a valid `err`.\n        Err(message) => unsafe {{ fail(err, message) }},\n    }}\n}}",
         proto = e.prototype.as_deref().unwrap_or(&e.name),
-        name = f.js_name,
+        name = symbol(&f.js_name),
     ))
 }
 
@@ -3052,6 +3071,14 @@ mod tests {
         // A `[N]uint64` keeps the upper half of the range, as a `[]uint64` does.
         assert_eq!(unsigned_port_type("[2]uint64").as_deref(), Some("Vec<u64>"));
         assert_eq!(unsigned_port_type("[2]int"), None);
+    }
+
+    #[test]
+    fn a_go_name_that_is_not_ascii_has_an_ascii_symbol() {
+        assert_eq!(symbol("Plain_1"), "Plain_1");
+        assert_eq!(symbol("É"), "u00c9_");
+        assert_eq!(symbol("AñB"), "Au00f1_B");
+        assert_ne!(symbol("É1"), symbol("É"));
     }
 
     #[test]
