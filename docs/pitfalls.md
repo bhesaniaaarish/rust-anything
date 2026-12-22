@@ -966,6 +966,11 @@ the formats the registry reads, and grep the registry for every name the changed
 
 ## Repository
 
+**A test failed every Tuesday.** `tests/app_handoff.rs` tells a reader by its output changing after
+a write, and the reader printed the weekday of the stored time; the fixture's date was a Tuesday, so
+on a Tuesday nothing changed and two tests failed on every system. What a test compares with today's
+date must not come round again: print the days since the fixture's date, not a weekday or a month.
+
 **A local path reached a committed manifest.** Demo manifests keep a placeholder `root`; check
 `git diff --cached` for `/Users/` and `/home/` before committing (`scripts/check-secrets.sh`
 does this in the pre-commit hook).
