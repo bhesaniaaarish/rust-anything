@@ -55,7 +55,7 @@ fn a_hidden_c_function_is_not_recorded_as_one_that_fails() {
     let dir = bridged(&[]);
     let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
     assert!(!port.contains("fn marked("), "{port}");
-    let refused = format!("{:#}", record(&dir).err().expect("no answer to record"));
+    let refused = format!("{:#}", record(&dir).expect_err("no answer to record"));
     assert!(refused.contains("does not export `by_pragma`"), "{refused}");
     assert!(!dir.join("cases.jsonl").exists());
 

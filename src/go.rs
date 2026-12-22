@@ -1384,9 +1384,9 @@ pub(crate) fn entry_script(root: &Path, command: &[String]) -> Option<String> {
 }
 
 /// Why `go` stops when the function to port is defined in the script the workload runs: Python
-/// runs that file as `__main__`, so its calls cannot be captured, a script without a
-/// `__main__` guard runs again whenever it is imported to record, and the functions a guard calls
-/// stay in Python as the command-line entry point. `picked` is what `pick` chose, if anything.
+/// runs that file as `__main__`, so its calls cannot be captured, what is outside a `__main__` guard
+/// runs again whenever it is imported to record, and the functions a guard runs as a program stay
+/// in Python as the command-line entry point. `picked` is what `pick` chose, if anything.
 fn in_entry_script(
     report: &Report,
     script: &str,
@@ -1425,7 +1425,7 @@ fn in_entry_script(
     } else {
         format!(
             "Python runs that file as `__main__`, where calls cannot be captured, and importing it \
-             to record `{}` runs the whole script again",
+             to record `{}` runs everything outside its `__main__` guard again",
             hot.name
         )
     };

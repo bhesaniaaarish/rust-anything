@@ -764,6 +764,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "microtime(",
             "random_int(",
             "uniqid(",
+            // Creates a file under a fresh name and returns its path, so one recorded case is one
+            // name, as with C's `mkstemp`.
+            "tempnam(",
             "shuffle(",
             "str_shuffle(",
             "array_rand(",
@@ -1504,7 +1507,8 @@ fn call_args(rest: &str) -> Option<&str> {
 /// Kotlin's range operator starts a new expression even without a space
 /// before the upper bound (`0..Random.nextInt(6)`).
 fn ends_with_member_dot(lang: Lang, before: &str) -> bool {
-    before.ends_with('.') && !(lang == Lang::Kotlin && before.ends_with(".."))
+    // PHP's `.` is string concatenation (`'job: '.tempnam(...)`), not member access.
+    lang != Lang::Php && before.ends_with('.') && !(lang == Lang::Kotlin && before.ends_with(".."))
 }
 
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
@@ -1590,6 +1594,23 @@ fn find_all_in_prefix<'a>(
                         || after_jvm_package(lang, &hay[..i], needle)));
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
+            // PHP 8.1 first-class callable: `tempnam(...)` creates a closure, it does not call.
+            let php_callable = lang == Lang::Php
+                && call_open
+                && rest
+                    .trim_start_matches([' ', '\t'])
+                    .strip_prefix('(')
+                    .map(str::trim_start)
+                    .and_then(|args| args.strip_prefix("..."))
+                    .is_some_and(|tail| {
+                        let mut tail = tail.trim_start();
+                        let mut closed = false;
+                        while let Some(after) = tail.strip_prefix(')') {
+                            closed = true;
+                            tail = after.trim_start();
+                        }
+                        closed && !tail.starts_with('(')
+                    });
             let ruby_suffix = rest.starts_with(is_ident)
                 || rest.starts_with('?')
                 || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
@@ -1635,6 +1656,7 @@ fn find_all_in_prefix<'a>(
             ((!continues || needle.starts_with('$'))
                 && !captured_write
                 && call_ok
+                && !php_callable
                 && !longer
                 && !fixed
                 && !not_call
@@ -1686,6 +1708,10 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
         return false;
     }
     let head = head.trim_end();
+    if lang == Lang::Php {
+        // `Name::method(...)` and `$expr::method(...)` are static calls in PHP, not the builtin.
+        return !head.is_empty();
+    }
     let start = head
         .char_indices()
         .rev()
@@ -1693,6 +1719,7 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
         .last()
         .map_or(head.len(), |(i, _)| i);
     let owner = &head[start..];
+    // Ruby's `Kernel::rand` and `Random::rand` are the global functions themselves.
     !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
 const SYSTEM_NAMESPACES: &[&str] = &[
@@ -5495,6 +5522,64 @@ function f(): string {
                 assert_eq!(reason(Lang::Php, &["x"], &code), None, "{longer}");
             }
         }
+    }
+
+    #[test]
+    fn php_tempnam_makes_a_new_name_on_every_call() {
+        // `tempnam` picks a fresh name (and creates the file), so one recorded case is one name,
+        // as with Python's `tempfile.mktemp` and C's `mkstemp`.
+        let code = "<?php\nfunction f() { return tempnam(__DIR__, 'job_'); }\n";
+        let why = reason(Lang::Php, &[], code);
+        assert!(
+            why.as_deref()
+                .is_some_and(|why| why.contains("clock or randomness")),
+            "{why:?}"
+        );
+        let facts = crate::lang::scan(Lang::Php, "x.php", code);
+        assert!(
+            facts
+                .risks
+                .contains_key(&crate::risks::Risk::ClockAndRandom),
+            "{:?}",
+            facts.risks
+        );
+        // A longer name and a method of the same name are other functions.
+        for call in [
+            "mytempnam(__DIR__, 'job_')",
+            "$tmp->tempnam(__DIR__, 'job_')",
+            "Kernel::tempnam(__DIR__, 'job_')",
+            "Random::tempnam(__DIR__, 'job_')",
+            "$classes[0]::tempnam(__DIR__, 'job_')",
+        ] {
+            let code = format!("<?php\nfunction f() {{ return {call}; }}\n");
+            assert_eq!(reason(Lang::Php, &[], &code), None, "{call}");
+        }
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "<?php\nfunction f() { return \\tempnam(__DIR__, 'job_'); }\n"
+            )
+            .is_some()
+        );
+        let concat = "<?php\nfunction f() { return 'job: '.tempnam(__DIR__, 'job_'); }\n";
+        assert!(reason(Lang::Php, &[], concat).is_some(), "concat");
+        let callable = "<?php\nfunction f() { $maker = tempnam(...); return 1; }\n";
+        assert_eq!(
+            reason(Lang::Php, &[], callable),
+            None,
+            "first-class callable"
+        );
+        let unpack = "<?php\nfunction f() { return tempnam(...$args); }\n";
+        assert!(
+            reason(Lang::Php, &[], unpack).is_some(),
+            "argument unpacking"
+        );
+        let invoked = "<?php\nfunction f() { return (time(...))(); }\n";
+        assert!(
+            reason(Lang::Php, &[], invoked).is_some(),
+            "immediately invoked callable"
+        );
     }
 
     /// The supplementary group ids are the process's identity as much as its uid and gid: Go's
