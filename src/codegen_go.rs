@@ -1155,22 +1155,24 @@ fn typed_go(e: &ExportedFn) -> String {
 }
 
 /// A Go name as part of a C symbol. Go takes any letter (`É`), while `no_mangle` refuses a name
-/// that is not ASCII (E0754) and the linker's export list cannot hold one, so such a letter is
-/// spelled by its code point (`u00c9_`). Only the generated files use the symbol.
+/// that is not ASCII (E0754) and the linker's export list cannot hold one, so such a name is
+/// spelled with code points (`u_u00c9_`). Only the generated files use the symbol.
+///
+/// Two names never share a symbol: an exported ASCII name starts with a capital, never with `u_`,
+/// and `_` is spelled out as well, so every `_` after the prefix ends a code point.
 fn symbol(name: &str) -> std::borrow::Cow<'_, str> {
     if name.is_ascii() {
         return name.into();
     }
-    name.chars()
-        .map(|c| {
-            if c.is_ascii() {
-                c.to_string()
-            } else {
-                format!("u{:04x}_", u32::from(c))
-            }
-        })
-        .collect::<String>()
-        .into()
+    let mut out = String::from("u_");
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            let _ = write!(out, "u{:04x}_", u32::from(c));
+        }
+    }
+    out.into()
 }
 
 /// The typed `extern "C"` functions for `lib.rs`. Status: 0 ok, 1 error (message in `err`,
@@ -3076,9 +3078,12 @@ mod tests {
     #[test]
     fn a_go_name_that_is_not_ascii_has_an_ascii_symbol() {
         assert_eq!(symbol("Plain_1"), "Plain_1");
-        assert_eq!(symbol("É"), "u00c9_");
-        assert_eq!(symbol("AñB"), "Au00f1_B");
-        assert_ne!(symbol("É1"), symbol("É"));
+        assert_eq!(symbol("É"), "u_u00c9_");
+        assert_eq!(symbol("AñB"), "u_Au00f1_B");
+        // Names that spell another one's code points keep a symbol of their own.
+        let names = ["AñB", "Au00f1_B", "Éñ", "Éu00f1_", "Éu00f1", "É_", "É"];
+        let symbols: std::collections::HashSet<_> = names.iter().map(|n| symbol(n)).collect();
+        assert_eq!(symbols.len(), names.len(), "{symbols:?}");
     }
 
     #[test]

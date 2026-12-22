@@ -14,6 +14,10 @@ func Größe(xs []int) []int { return append([]int{len(xs)}, xs...) }
 func Ünion(m map[string][]int, ñ string) (int, string) { return len(m), ñ }
 
 func Plain(s string) string { return s }
+
+func AñB(x int) int { return x }
+
+func Au00f1_B(x int) int { return -x }
 ";
 
 const PORT: &str = "#![forbid(unsafe_code)]
@@ -35,6 +39,14 @@ pub fn ünion(m: serde_json::Value, ñ: String) -> Result<serde_json::Value, Str
 
 pub fn plain(s: String) -> Result<String, String> {
     Ok(s)
+}
+
+pub fn añ_b(x: i64) -> Result<i64, String> {
+    Ok(x)
+}
+
+pub fn au00f1_b(x: i64) -> Result<i64, String> {
+    Ok(x.wrapping_neg())
 }
 ";
 
